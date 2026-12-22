@@ -171,6 +171,10 @@ service cloud.firestore {
       );
     }
 
+    match /trash_items/{trashId} {
+      allow read, create, update, delete: if isAccountAdminOnly();
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }

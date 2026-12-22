@@ -35,13 +35,14 @@ import type {
   NotificationType,
   PeriodFilter,
   SyncState,
+  TrashItem,
 } from '../../types';
 import { canManageAccounts } from '../../types';
 import {
   confirmHandoverStatus,
-  deleteCollectionWithAudit,
-  deleteExternalExpenseWithAudit,
-  deleteHandoverWithAudit,
+  moveCollectionToTrashWithAudit,
+  moveExternalExpenseToTrashWithAudit,
+  moveHandoverToTrashWithAudit,
   markAllNotificationsRead,
   markNotificationRead,
   markReportRead,
@@ -77,6 +78,7 @@ import {
   DeleteConfirmModal,
   type DeleteModalTarget,
 } from './DeleteConfirmModal';
+import { TrashBinManager } from './TrashBinManager';
 
 type AdminTab =
   | 'overview'
@@ -85,7 +87,8 @@ type AdminTab =
   | 'reports'
   | 'expenses'
   | 'alerts'
-  | 'accounts';
+  | 'accounts'
+  | 'trash';
 
 interface AdminDashboardProps {
   user: Account;
@@ -97,6 +100,8 @@ interface AdminDashboardProps {
   externalExpenses: ExternalExpense[];
   notifications: AppNotification[];
   alerts: AdminAlert[];
+  trashItems?: TrashItem[];
+  trashRulesPending?: boolean;
   syncState: SyncState;
   pendingCount: number;
   dataMode: 'firebase' | 'demo';
@@ -118,6 +123,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   externalExpenses,
   notifications,
   alerts,
+  trashItems = [],
+  trashRulesPending = false,
   syncState,
   pendingCount,
   dataMode,
@@ -130,7 +137,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 }) => {
   const allowAccountManagement = canManageAccounts(user);
   const safeInitialTab: AdminTab =
-    initialTab === 'accounts' && !allowAccountManagement
+    (initialTab === 'accounts' || initialTab === 'trash') && !allowAccountManagement
       ? 'overview'
       : initialTab;
   const [activeTab, setActiveTab] = useState<AdminTab>(safeInitialTab);
@@ -140,14 +147,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   useEffect(() => {
     setActiveTab(
-      initialTab === 'accounts' && !allowAccountManagement
+      (initialTab === 'accounts' || initialTab === 'trash') && !allowAccountManagement
         ? 'overview'
         : initialTab
     );
   }, [initialTab, allowAccountManagement]);
 
   useEffect(() => {
-    if (!allowAccountManagement && activeTab === 'accounts') {
+    if (!allowAccountManagement && (activeTab === 'accounts' || activeTab === 'trash')) {
       setActiveTab('overview');
     }
   }, [allowAccountManagement, activeTab]);
@@ -462,20 +469,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     onSyncPulse('sending');
     try {
       if (entity === 'collection') {
-        await deleteCollectionWithAudit({
+        await moveCollectionToTrashWithAudit({
           entry: pendingDelete.record as CollectionEntry,
           actor: user,
           reason,
         });
       } else if (entity === 'handover') {
-        await deleteHandoverWithAudit({
+        await moveHandoverToTrashWithAudit({
           handover: pendingDelete.record as Handover,
           actor: user,
           reason,
         });
       } else {
         const exp = pendingDelete.record as ExternalExpense;
-        await deleteExternalExpenseWithAudit({
+        await moveExternalExpenseToTrashWithAudit({
           expense: exp,
           actor: user,
           reason,
@@ -485,7 +492,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       onSyncPulse('synced');
       setPendingDelete(null);
       onNotify(
-        'تم حذف المبلغ وإعادة احتساب الإجماليات وتسجيل العملية في سجل المراجعة.',
+        'تم نقل المبلغ إلى سلة الحذف وإعادة احتساب الإجماليات وتوثيق العملية في سجل المراجعة.',
         'success'
       );
     } catch (err) {
@@ -585,12 +592,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             label: 'إدارة الحسابات',
             icon: UsersRound,
           },
+          {
+            id: 'trash' as AdminTab,
+            label: 'سلة الحذف',
+            icon: Trash2,
+            badge: trashItems.length > 0 ? trashItems.length : undefined,
+          },
         ]
       : []),
   ];
 
   const selectTab = (tab: AdminTab) => {
-    if (tab === 'accounts' && !allowAccountManagement) {
+    if ((tab === 'accounts' || tab === 'trash') && !allowAccountManagement) {
       setActiveTab('overview');
       setDrawerOpen(false);
       return;
@@ -795,6 +808,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {activeTab === 'accounts' &&
                   allowAccountManagement &&
                   'إدارة الحسابات والصلاحيات'}
+                {activeTab === 'trash' &&
+                  allowAccountManagement &&
+                  'سلة الحذف'}
               </h1>
             </div>
 
@@ -1771,6 +1787,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 accounts={accounts}
                 collections={collections}
                 handovers={handovers}
+                onSyncPulse={onSyncPulse}
+                onNotify={onNotify}
+              />
+            )}
+
+            {/* ---------- TAB: TRASH BIN ("سلة الحذف" — 07711370408 ADMIN ONLY) ---------- */}
+            {activeTab === 'trash' && allowAccountManagement && (
+              <TrashBinManager
+                currentUser={user}
+                trashItems={trashItems}
+                rulesPending={trashRulesPending}
                 onSyncPulse={onSyncPulse}
                 onNotify={onNotify}
               />

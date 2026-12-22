@@ -162,6 +162,25 @@ export interface AdminAlert {
   readReceipts: Record<string, string>;
 }
 
+export type TrashItemKind = 'person' | 'transaction';
+export type TrashEntityType = 'account' | 'collection' | 'handover' | 'expense';
+
+export interface TrashItem {
+  id: string;
+  kind: TrashItemKind;
+  entityType: TrashEntityType;
+  originalId: string;
+  displayName: string;
+  amount: number;
+  date: string;
+  subtitle: string;
+  deletedAt: string;
+  deletedBy: string;
+  deletedById: string;
+  deleteReason: string;
+  originalData: Record<string, unknown>;
+}
+
 export interface PendingQueueItem {
   id: string;
   type: 'addCollection' | 'updateCollection' | 'addHandover' | 'addReport';
@@ -178,6 +197,7 @@ export interface AppDataSnapshot {
   externalExpenses: ExternalExpense[];
   notifications: AppNotification[];
   alerts: AdminAlert[];
+  trashItems: TrashItem[];
   mode: 'firebase' | 'demo';
   loading: boolean;
   error: string | null;

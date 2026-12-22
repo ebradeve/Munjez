@@ -174,6 +174,9 @@ function readDemoStore() {
         parsed.alerts = Array.isArray(parsed.alerts)
           ? parsed.alerts.filter((x) => !isLegacySeedDoc(x))
           : [];
+        parsed.trashItems = Array.isArray(parsed.trashItems)
+          ? parsed.trashItems
+          : [];
         const presetAdmin = PRESET_ACCOUNTS.find((a) => a.id === 'admin_main');
         if (presetAdmin) {
           const hasAdmin = parsed.accounts.some((a) => a.id === 'admin_main');
@@ -456,6 +459,7 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
     externalExpenses: [],
     notifications: [],
     alerts: [],
+    trashItems: [],
     loading: true,
     error: null,
   };
@@ -496,21 +500,38 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
     state.reports.forEach((r) => repMap.set(r.id, r));
     pendingReports.forEach((r) => repMap.set(r.id, r));
 
-    const collections = Array.from(colMap.values()).sort((a, b) =>
-      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    const trashedIds = new Set(
+      (state.trashItems || []).map((t) => `${t.entityType}:${t.originalId}`)
     );
-    const handovers = Array.from(hndMap.values()).sort((a, b) =>
-      String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''))
+
+    const accounts = (state.accounts || []).filter(
+      (a) => !trashedIds.has(`account:${a.id}`)
     );
+    const collections = Array.from(colMap.values())
+      .filter((c) => !trashedIds.has(`collection:${c.id}`))
+      .sort((a, b) =>
+        String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+      );
+    const handovers = Array.from(hndMap.values())
+      .filter((h) => !trashedIds.has(`handover:${h.id}`))
+      .sort((a, b) =>
+        String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''))
+      );
     const reports = Array.from(repMap.values()).sort((a, b) =>
       String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    );
+    const externalExpenses = (state.externalExpenses || []).filter(
+      (e) => !trashedIds.has(`expense:${e.id}`)
     );
 
     onUpdate({
       ...state,
+      accounts,
       collections,
       handovers,
       reports,
+      externalExpenses,
+      trashItems: state.trashItems || [],
       mode: dataMode,
     });
   };
@@ -669,6 +690,52 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
   return () => {
     unsubscribers.forEach((u) => u());
     window.removeEventListener('munjiz-queue-updated', queueHandler);
+  };
+}
+
+// Dedicated Trash Bin listener (called ONLY when strict admin 07711370408 is signed in)
+export function subscribeToTrashItems({ onUpdate, onPermissionDenied }) {
+  if (!isFirebaseActive()) {
+    const snap = readDemoStore();
+    onUpdate?.(Array.isArray(snap.trashItems) ? snap.trashItems : []);
+    const listener = (next) => {
+      onUpdate?.(Array.isArray(next.trashItems) ? next.trashItems : []);
+    };
+    demoListeners.add(listener);
+    return () => demoListeners.delete(listener);
+  }
+
+  let active = true;
+  const unsub = onSnapshot(
+    query(collection(db, 'trash_items'), limit(200)),
+    (snap) => {
+      if (!active) return;
+      const items = snap.docs
+        .map((d) => d.data())
+        .sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')));
+      onPermissionDenied?.(false);
+      onUpdate?.(items);
+    },
+    (err) => {
+      if (!active) return;
+      const code = err && typeof err === 'object' ? err.code : '';
+      const msg = err instanceof Error ? err.message : String(err || '');
+      const isPermDenied =
+        code === 'permission-denied' ||
+        msg.toLowerCase().includes('missing or insufficient permissions');
+      if (isPermDenied) {
+        onUpdate?.([]);
+        onPermissionDenied?.(true);
+        return;
+      }
+      handleFirestoreError(err, OperationType.LIST, 'trash_items');
+      onUpdate?.([]);
+    }
+  );
+
+  return () => {
+    active = false;
+    unsub();
   };
 }
 
@@ -1639,6 +1706,385 @@ export async function deleteExternalExpenseWithAudit({ expense, actor, reason = 
     return auditLog;
   } catch (err) {
     throw handleFirestoreError(err, OperationType.DELETE, `external_expenses/${expense.id}`);
+  }
+}
+
+// ---------- Admin Trash Bin ("سلة الحذف") — Strictly admin 07711370408 ONLY ----------
+function getCollectionNameForEntity(entityType) {
+  switch (entityType) {
+    case 'account':
+      return 'accounts';
+    case 'collection':
+      return 'collections';
+    case 'handover':
+      return 'handovers';
+    case 'expense':
+      return 'external_expenses';
+    default:
+      throw new Error('نوع السجل غير مدعوم.');
+  }
+}
+
+function getDemoArrayKeyForEntity(entityType) {
+  switch (entityType) {
+    case 'account':
+      return 'accounts';
+    case 'collection':
+      return 'collections';
+    case 'handover':
+      return 'handovers';
+    case 'expense':
+      return 'externalExpenses';
+    default:
+      throw new Error('نوع السجل غير مدعوم.');
+  }
+}
+
+function stripTransientFields(obj) {
+  const copy = { ...(obj || {}) };
+  delete copy._pending;
+  return copy;
+}
+
+function buildTrashDoc({
+  kind,
+  entityType,
+  originalId,
+  displayName,
+  amount = 0,
+  date = '',
+  subtitle = '',
+  actor,
+  reason = '',
+  originalData,
+}) {
+  return {
+    id: generateId('tr'),
+    kind,
+    entityType,
+    originalId: String(originalId || ''),
+    displayName: sanitizeStr(displayName, 120),
+    amount: Math.max(0, Math.round(Number(amount) || 0)),
+    date: sanitizeStr(date, 20),
+    subtitle: sanitizeStr(subtitle, 300),
+    deletedAt: new Date().toISOString(),
+    deletedBy: sanitizeStr(actor.name, 100),
+    deletedById: sanitizeStr(actor.id, 64),
+    deleteReason: sanitizeStr(reason, 500),
+    originalData: stripTransientFields(originalData),
+  };
+}
+
+async function moveDocToTrashWithAudit({ trashItem, auditLog }) {
+  const colName = getCollectionNameForEntity(trashItem.entityType);
+  const demoKey = getDemoArrayKeyForEntity(trashItem.entityType);
+
+  if (!isFirebaseActive()) {
+    const store = readDemoStore();
+    if (!Array.isArray(store[demoKey])) store[demoKey] = [];
+    store[demoKey] = store[demoKey].filter((x) => x.id !== trashItem.originalId);
+    if (!Array.isArray(store.trashItems)) store.trashItems = [];
+    store.trashItems.unshift(trashItem);
+    if (!Array.isArray(store.auditLogs)) store.auditLogs = [];
+    store.auditLogs.unshift(auditLog);
+    writeDemoStore(store);
+    notifyDemoListeners();
+    return trashItem;
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'trash_items', trashItem.id), trashItem);
+    batch.delete(doc(db, colName, trashItem.originalId));
+    batch.set(doc(db, 'audit_logs', auditLog.id), auditLog);
+    await batch.commit();
+    return trashItem;
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.WRITE, `trash_items/${trashItem.id}`);
+  }
+}
+
+export async function moveAccountToTrashWithAudit({ targetAccount, actor, reason = '' }) {
+  assertStrictAdmin(actor);
+  if (!targetAccount?.id) throw new Error('معرّف الحساب غير صالح.');
+  if (targetAccount.id === actor.id) {
+    throw new Error('لا يمكنك حذف حسابك الحالي أثناء تسجيل الدخول.');
+  }
+
+  const trashItem = buildTrashDoc({
+    kind: 'person',
+    entityType: 'account',
+    originalId: targetAccount.id,
+    displayName: targetAccount.name,
+    subtitle: `الهاتف: ${targetAccount.phone} · الصلاحية: ${targetAccount.role}`,
+    actor,
+    reason,
+    originalData: targetAccount,
+  });
+
+  const auditLog = buildDeletionAuditLog({
+    refId: `trash_account_${targetAccount.id}`,
+    actor,
+    oldPartnerName: targetAccount.name,
+    editReason: [
+      'نقل شخص إلى سلة الحذف',
+      `الاسم: ${targetAccount.name}`,
+      `الهاتف: ${targetAccount.phone}`,
+      `الصلاحية: ${targetAccount.role}`,
+      `المنفّذ: ${actor.name} (${actor.role})`,
+      reason ? `السبب: ${reason}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | '),
+  });
+
+  return moveDocToTrashWithAudit({ trashItem, auditLog });
+}
+
+export async function moveCollectionToTrashWithAudit({ entry, actor, reason = '' }) {
+  assertStrictAdmin(actor);
+  if (!entry?.id) throw new Error('معرّف سجل الجباية غير صالح.');
+
+  const trashItem = buildTrashDoc({
+    kind: 'transaction',
+    entityType: 'collection',
+    originalId: entry.id,
+    displayName: entry.collectorName,
+    amount: entry.actualAmount,
+    date: entry.date,
+    subtitle: `${entry.housesCount} منزل · ${
+      entry.collectionMode === 'pair' ? `مع ${entry.partnerName}` : 'لوحده'
+    }`,
+    actor,
+    reason,
+    originalData: entry,
+  });
+
+  const auditLog = buildDeletionAuditLog({
+    refId: entry.id,
+    actor,
+    oldHousesCount: entry.housesCount,
+    oldExpectedAmount: entry.expectedAmount,
+    oldActualAmount: entry.actualAmount,
+    oldCollectionMode: entry.collectionMode,
+    oldPartnerName: entry.partnerName || entry.collectorName,
+    editReason: [
+      'نقل مبلغ (جباية) إلى سلة الحذف',
+      `الاسم: ${entry.collectorName}`,
+      `التاريخ: ${entry.date}`,
+      `المبلغ: ${formatIQDShort(entry.actualAmount)}`,
+      `المنازل: ${entry.housesCount}`,
+      `المنفّذ: ${actor.name} (${actor.role})`,
+      reason ? `السبب: ${reason}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | '),
+  });
+
+  return moveDocToTrashWithAudit({ trashItem, auditLog });
+}
+
+export async function moveHandoverToTrashWithAudit({ handover, actor, reason = '' }) {
+  assertStrictAdmin(actor);
+  if (!handover?.id) throw new Error('معرّف سجل التسليم غير صالح.');
+
+  const trashItem = buildTrashDoc({
+    kind: 'transaction',
+    entityType: 'handover',
+    originalId: handover.id,
+    displayName: handover.collectorName,
+    amount: handover.amount,
+    date: handover.date,
+    subtitle: handover.note || 'تسليم مبلغ للإدارة',
+    actor,
+    reason,
+    originalData: handover,
+  });
+
+  const auditLog = buildDeletionAuditLog({
+    refId: `trash_handover_${handover.id}`,
+    actor,
+    oldExpectedAmount: handover.amount,
+    oldActualAmount: handover.amount,
+    oldPartnerName: handover.collectorName,
+    editReason: [
+      'نقل مبلغ (تسليم) إلى سلة الحذف',
+      `الاسم: ${handover.collectorName}`,
+      `التاريخ: ${handover.date}`,
+      `المبلغ: ${formatIQDShort(handover.amount)}`,
+      `المنفّذ: ${actor.name} (${actor.role})`,
+      reason ? `السبب: ${reason}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | '),
+  });
+
+  return moveDocToTrashWithAudit({ trashItem, auditLog });
+}
+
+export async function moveExternalExpenseToTrashWithAudit({ expense, actor, reason = '' }) {
+  assertStrictAdmin(actor);
+  if (!expense?.id) throw new Error('معرّف المصروف غير صالح.');
+
+  const trashItem = buildTrashDoc({
+    kind: 'transaction',
+    entityType: 'expense',
+    originalId: expense.id,
+    displayName: expense.description,
+    amount: expense.amount,
+    date: expense.date,
+    subtitle: expense.notes || `أضافه: ${expense.createdBy || ''}`,
+    actor,
+    reason,
+    originalData: expense,
+  });
+
+  const auditLog = buildDeletionAuditLog({
+    refId: `trash_expense_${expense.id}`,
+    actor,
+    oldExpectedAmount: expense.amount,
+    oldActualAmount: expense.amount,
+    oldPartnerName: expense.createdBy || '',
+    editReason: [
+      'نقل مبلغ (حساب خارجي) إلى سلة الحذف',
+      `الوصف: ${expense.description}`,
+      `التاريخ: ${expense.date}`,
+      `المبلغ: ${formatIQDShort(expense.amount)}`,
+      `المنفّذ: ${actor.name} (${actor.role})`,
+      reason ? `السبب: ${reason}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | '),
+  });
+
+  return moveDocToTrashWithAudit({ trashItem, auditLog });
+}
+
+export async function restoreTrashItemWithAudit({ trashItem, actor }) {
+  assertStrictAdmin(actor);
+  if (!trashItem?.id || !trashItem?.originalId) {
+    throw new Error('بيانات العنصر غير صالحة للاسترجاع.');
+  }
+
+  const colName = getCollectionNameForEntity(trashItem.entityType);
+  const demoKey = getDemoArrayKeyForEntity(trashItem.entityType);
+  const restoredData = stripTransientFields(trashItem.originalData);
+  const oldHouses = Number(restoredData.housesCount) || 0;
+  const oldExpected = Number(restoredData.expectedAmount) || Number(trashItem.amount) || 0;
+  const oldActual = Number(restoredData.actualAmount) || Number(trashItem.amount) || 0;
+  const mode = restoredData.collectionMode === 'pair' ? 'pair' : 'solo';
+
+  const auditLog = {
+    id: generateId('aud'),
+    collectionId: sanitizeAuditRefId(`restore_${trashItem.entityType}_${trashItem.originalId}`),
+    editorId: sanitizeStr(actor.id, 64),
+    editorName: sanitizeStr(actor.name, 100),
+    editedAt: new Date().toISOString(),
+    oldHousesCount: 0,
+    newHousesCount: Math.max(0, Math.floor(oldHouses)),
+    oldExpectedAmount: 0,
+    newExpectedAmount: Math.max(0, Math.round(oldExpected)),
+    oldActualAmount: 0,
+    newActualAmount: Math.max(0, Math.round(oldActual)),
+    oldCollectionMode: mode,
+    newCollectionMode: mode,
+    oldPartnerName: 'سلة الحذف',
+    newPartnerName: sanitizeStr(trashItem.displayName, 100),
+    editReason: sanitizeStr(
+      [
+        'استرجاع من سلة الحذف',
+        `البند: ${trashItem.displayName}`,
+        `النوع: ${trashItem.entityType}`,
+        trashItem.amount > 0 ? `المبلغ: ${formatIQDShort(trashItem.amount)}` : '',
+        `المنفّذ: ${actor.name} (${actor.role})`,
+      ]
+        .filter(Boolean)
+        .join(' | '),
+      500
+    ),
+  };
+
+  if (!isFirebaseActive()) {
+    const store = readDemoStore();
+    if (!Array.isArray(store[demoKey])) store[demoKey] = [];
+    const exists = store[demoKey].some((x) => x.id === trashItem.originalId);
+    if (!exists) {
+      store[demoKey].unshift(restoredData);
+    } else {
+      store[demoKey] = store[demoKey].map((x) =>
+        x.id === trashItem.originalId ? restoredData : x
+      );
+    }
+    store.trashItems = (store.trashItems || []).filter((t) => t.id !== trashItem.id);
+    if (!Array.isArray(store.auditLogs)) store.auditLogs = [];
+    store.auditLogs.unshift(auditLog);
+    writeDemoStore(store);
+    notifyDemoListeners();
+    return auditLog;
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(doc(db, colName, trashItem.originalId), restoredData);
+    batch.delete(doc(db, 'trash_items', trashItem.id));
+    batch.set(doc(db, 'audit_logs', auditLog.id), auditLog);
+    await batch.commit();
+    return auditLog;
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.WRITE, `restore/${trashItem.id}`);
+  }
+}
+
+export async function permanentlyDeleteTrashItemWithAudit({
+  trashItem,
+  actor,
+  reason = '',
+}) {
+  assertStrictAdmin(actor);
+  if (!trashItem?.id) throw new Error('معرّف العنصر غير صالح.');
+
+  const colName = getCollectionNameForEntity(trashItem.entityType);
+  const auditLog = buildDeletionAuditLog({
+    refId: `perm_del_${trashItem.entityType}_${trashItem.originalId}`,
+    actor,
+    oldHousesCount: Number(trashItem.originalData?.housesCount) || 0,
+    oldExpectedAmount: Number(trashItem.originalData?.expectedAmount) || trashItem.amount,
+    oldActualAmount: Number(trashItem.originalData?.actualAmount) || trashItem.amount,
+    oldCollectionMode: trashItem.originalData?.collectionMode,
+    oldPartnerName: trashItem.displayName,
+    editReason: [
+      'حذف نهائي من سلة الحذف',
+      `البند: ${trashItem.displayName}`,
+      `النوع: ${trashItem.entityType}`,
+      trashItem.amount > 0 ? `المبلغ: ${formatIQDShort(trashItem.amount)}` : '',
+      `المنفّذ: ${actor.name} (${actor.role})`,
+      reason ? `السبب: ${reason}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | '),
+  });
+
+  if (!isFirebaseActive()) {
+    const store = readDemoStore();
+    store.trashItems = (store.trashItems || []).filter((t) => t.id !== trashItem.id);
+    if (!Array.isArray(store.auditLogs)) store.auditLogs = [];
+    store.auditLogs.unshift(auditLog);
+    writeDemoStore(store);
+    notifyDemoListeners();
+    return auditLog;
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'trash_items', trashItem.id));
+    if (trashItem.originalId) {
+      batch.delete(doc(db, colName, trashItem.originalId));
+    }
+    batch.set(doc(db, 'audit_logs', auditLog.id), auditLog);
+    await batch.commit();
+    return auditLog;
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.DELETE, `trash_items/${trashItem.id}`);
   }
 }
 

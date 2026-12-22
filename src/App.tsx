@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, AlertTriangle, AlertCircle, X } from 'lucide-react';
 import type {
   Account,
@@ -10,6 +10,7 @@ import type {
   FieldReport,
   Handover,
   SyncState,
+  TrashItem,
 } from './types';
 import { canManageAccounts, isAdminRole } from './types';
 import {
@@ -19,6 +20,7 @@ import {
   getSavedSession,
   saveSession,
   subscribeToAppData,
+  subscribeToTrashItems,
   testConnection,
 } from './services/dataService';
 import { LoginScreen } from './components/LoginScreen';
@@ -68,6 +70,8 @@ function MunjizApp() {
   );
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [alerts, setAlerts] = useState<AdminAlert[]>([]);
+  const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
+  const [trashRulesPending, setTrashRulesPending] = useState(false);
   const [dataMode, setDataMode] = useState<'firebase' | 'demo'>(() =>
     getDataMode()
   );
@@ -170,6 +174,9 @@ function MunjizApp() {
         setExternalExpenses(snap.externalExpenses);
         setNotifications(snap.notifications || []);
         setAlerts(snap.alerts || []);
+        if (snap.mode === 'demo') {
+          setTrashItems(snap.trashItems || []);
+        }
         setDataMode(snap.mode);
         setLoading(snap.loading);
         setPendingCount(getPendingQueue().length);
@@ -181,6 +188,40 @@ function MunjizApp() {
     });
     return () => unsub();
   }, []);
+
+  // Strict admin-only Trash Bin live listener (never queried for login screen, collectors, managers, or owners)
+  const isStrictAdmin = Boolean(currentUser && canManageAccounts(currentUser));
+  useEffect(() => {
+    if (!isStrictAdmin) {
+      setTrashItems([]);
+      setTrashRulesPending(false);
+      return;
+    }
+    const unsub = subscribeToTrashItems({
+      onUpdate: (items) => setTrashItems(items),
+      onPermissionDenied: (denied) => setTrashRulesPending(denied),
+    });
+    return () => unsub();
+  }, [isStrictAdmin]);
+
+  const visibleData = useMemo(() => {
+    if (trashItems.length === 0) {
+      return { accounts, collections, handovers, externalExpenses };
+    }
+    const trashedKeys = new Set(
+      trashItems.map((t) => `${t.entityType}:${t.originalId}`)
+    );
+    return {
+      accounts: accounts.filter((a) => !trashedKeys.has(`account:${a.id}`)),
+      collections: collections.filter(
+        (c) => !trashedKeys.has(`collection:${c.id}`)
+      ),
+      handovers: handovers.filter((h) => !trashedKeys.has(`handover:${h.id}`)),
+      externalExpenses: externalExpenses.filter(
+        (e) => !trashedKeys.has(`expense:${e.id}`)
+      ),
+    };
+  }, [accounts, collections, handovers, externalExpenses, trashItems]);
 
   // Keep currentUser role/name synced if updated from Admin Accounts Manager, and kick if disabled
   useEffect(() => {
@@ -300,19 +341,19 @@ function MunjizApp() {
       ) : isAdminRole(currentUser.role) && activeView === 'home' ? (
         <HomeScreen
           user={currentUser}
-          totalCollected={collections.reduce(
+          totalCollected={visibleData.collections.reduce(
             (s, c) => s + (c.actualAmount || 0),
             0
           )}
-          totalHandedOver={handovers.reduce((s, h) => s + (h.amount || 0), 0)}
+          totalHandedOver={visibleData.handovers.reduce((s, h) => s + (h.amount || 0), 0)}
           pendingHandoversCount={
-            handovers.filter((h) => h.status === 'pending').length
+            visibleData.handovers.filter((h) => h.status === 'pending').length
           }
           unreadReportsCount={reports.filter((r) => !r.isRead).length}
           unreadNotificationsCount={
             notifications.filter((n) => !n.isRead).length
           }
-          collectionsCount={collections.length}
+          collectionsCount={visibleData.collections.length}
           syncState={syncState}
           pendingCount={pendingCount}
           dataMode={dataMode}
@@ -323,14 +364,16 @@ function MunjizApp() {
       ) : isAdminRole(currentUser.role) ? (
         <AdminDashboard
           user={currentUser}
-          accounts={accounts}
-          collections={collections}
+          accounts={visibleData.accounts}
+          collections={visibleData.collections}
           auditLogs={auditLogs}
-          handovers={handovers}
+          handovers={visibleData.handovers}
           reports={reports}
-          externalExpenses={externalExpenses}
+          externalExpenses={visibleData.externalExpenses}
           notifications={notifications}
           alerts={alerts}
+          trashItems={trashItems}
+          trashRulesPending={trashRulesPending}
           syncState={syncState}
           pendingCount={pendingCount}
           dataMode={dataMode}
@@ -344,10 +387,10 @@ function MunjizApp() {
       ) : (
         <CollectorDashboard
           user={currentUser}
-          accounts={accounts}
-          collections={collections}
+          accounts={visibleData.accounts}
+          collections={visibleData.collections}
           auditLogs={auditLogs}
-          handovers={handovers}
+          handovers={visibleData.handovers}
           reports={reports}
           alerts={alerts}
           syncState={syncState}

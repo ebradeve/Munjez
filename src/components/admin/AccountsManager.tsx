@@ -14,7 +14,7 @@ import {
 import type { Account, CollectionEntry, Handover, UserRole } from '../../types';
 import { canManageAccounts, getRoleLabel, isAdminRole } from '../../types';
 import {
-  deleteAccountWithAudit,
+  moveAccountToTrashWithAudit,
   saveAccount,
   toggleAccountActive,
 } from '../../services/dataService';
@@ -276,7 +276,7 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
     setBusyId(acc.id);
     onSyncPulse('sending');
     try {
-      await deleteAccountWithAudit({
+      await moveAccountToTrashWithAudit({
         targetAccount: acc,
         actor: currentUser,
         reason,
@@ -284,7 +284,7 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
       onSyncPulse('synced');
       if (editingId === acc.id) resetForm();
       setDeleteTarget(null);
-      onNotify(`تم حذف حساب ${acc.name} وتسجيل العملية في سجل المراجعة.`, 'success');
+      onNotify(`تم نقل حساب ${acc.name} إلى سلة الحذف وتوثيق العملية في سجل المراجعة.`, 'success');
     } catch (err) {
       onSyncPulse('synced');
       throw err;

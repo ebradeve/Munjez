@@ -10,6 +10,7 @@ import type {
   FieldReport,
   Handover,
   PendingQueueItem,
+  TrashItem,
   UserRole,
 } from '../types';
 
@@ -39,6 +40,11 @@ export function subscribeToAppData(opts: {
   onUpdate: (snapshot: Omit<AppDataSnapshot, 'mode'> & { mode: 'firebase' | 'demo' }) => void;
   onError?: (msg: string) => void;
   onModeChange?: (mode: 'firebase' | 'demo') => void;
+}): () => void;
+
+export function subscribeToTrashItems(opts: {
+  onUpdate: (items: TrashItem[]) => void;
+  onPermissionDenied?: (denied: boolean) => void;
 }): () => void;
 
 export function addCollectionEntry(input: {
@@ -136,6 +142,41 @@ export function deleteHandoverWithAudit(input: {
 
 export function deleteExternalExpenseWithAudit(input: {
   expense: ExternalExpense;
+  actor: Account;
+  reason?: string;
+}): Promise<AuditLog>;
+
+export function moveAccountToTrashWithAudit(input: {
+  targetAccount: Account;
+  actor: Account;
+  reason?: string;
+}): Promise<TrashItem>;
+
+export function moveCollectionToTrashWithAudit(input: {
+  entry: CollectionEntry;
+  actor: Account;
+  reason?: string;
+}): Promise<TrashItem>;
+
+export function moveHandoverToTrashWithAudit(input: {
+  handover: Handover;
+  actor: Account;
+  reason?: string;
+}): Promise<TrashItem>;
+
+export function moveExternalExpenseToTrashWithAudit(input: {
+  expense: ExternalExpense;
+  actor: Account;
+  reason?: string;
+}): Promise<TrashItem>;
+
+export function restoreTrashItemWithAudit(input: {
+  trashItem: TrashItem;
+  actor: Account;
+}): Promise<AuditLog>;
+
+export function permanentlyDeleteTrashItemWithAudit(input: {
+  trashItem: TrashItem;
   actor: Account;
   reason?: string;
 }): Promise<AuditLog>;
