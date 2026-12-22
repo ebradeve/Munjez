@@ -3,6 +3,7 @@ import { getAuth } from 'firebase/auth';
 import {
   collection,
   deleteDoc,
+  deleteField,
   doc,
   getDoc,
   getDocFromServer,
@@ -11,6 +12,7 @@ import {
   limit,
   onSnapshot,
   query,
+  serverTimestamp,
   setDoc,
   updateDoc,
   where,
@@ -54,6 +56,112 @@ function isLegacySeedAccount(acc) {
 function isLegacySeedDoc(docItem) {
   const id = String(docItem?.id || '');
   return /^(col|aud|hnd|rep|exp|ntf|alr)_seed_/.test(id);
+}
+
+function normalizeTimestampISO(value) {
+  if (!value) return '';
+  if (typeof value === 'string') return value;
+  if (typeof value === 'object' && typeof value.toDate === 'function') {
+    try {
+      return value.toDate().toISOString();
+    } catch {
+      return '';
+    }
+  }
+  if (typeof value === 'object' && typeof value.seconds === 'number') {
+    return new Date(value.seconds * 1000).toISOString();
+  }
+  return '';
+}
+
+function isSoftDeletedDoc(docItem) {
+  return Boolean(docItem && (docItem.isDeleted === true || docItem.deletedAt));
+}
+
+function buildTrashItemsFromDocs({ accounts, collections, handovers, externalExpenses }) {
+  const items = [];
+
+  (accounts || []).forEach((acc) => {
+    if (!isSoftDeletedDoc(acc)) return;
+    items.push({
+      id: `account:${acc.id}`,
+      kind: 'person',
+      entityType: 'account',
+      originalId: acc.id,
+      displayName: acc.name || '',
+      amount: 0,
+      date: '',
+      subtitle: `الهاتف: ${acc.phone || ''} · الصلاحية: ${acc.role || ''}`,
+      deletedAt: normalizeTimestampISO(acc.deletedAt) || new Date().toISOString(),
+      deletedBy: acc.deletedBy || '07711370408',
+      deletedById: 'admin_main',
+      deleteReason: acc.deleteReason || '',
+      originalData: acc,
+    });
+  });
+
+  (collections || []).forEach((entry) => {
+    if (!isSoftDeletedDoc(entry)) return;
+    items.push({
+      id: `collection:${entry.id}`,
+      kind: 'transaction',
+      entityType: 'collection',
+      originalId: entry.id,
+      displayName: entry.collectorName || '',
+      amount: Number(entry.actualAmount) || 0,
+      date: entry.date || '',
+      subtitle: `${entry.housesCount || 0} منزل · ${
+        entry.collectionMode === 'pair' ? `مع ${entry.partnerName || ''}` : 'لوحده'
+      }`,
+      deletedAt: normalizeTimestampISO(entry.deletedAt) || entry.updatedAt || new Date().toISOString(),
+      deletedBy: entry.deletedBy || '07711370408',
+      deletedById: 'admin_main',
+      deleteReason: entry.deleteReason || '',
+      originalData: entry,
+    });
+  });
+
+  (handovers || []).forEach((hnd) => {
+    if (!isSoftDeletedDoc(hnd)) return;
+    items.push({
+      id: `handover:${hnd.id}`,
+      kind: 'transaction',
+      entityType: 'handover',
+      originalId: hnd.id,
+      displayName: hnd.collectorName || '',
+      amount: Number(hnd.amount) || 0,
+      date: hnd.date || '',
+      subtitle: hnd.note || 'تسليم مبلغ للإدارة',
+      deletedAt: normalizeTimestampISO(hnd.deletedAt) || hnd.submittedAt || new Date().toISOString(),
+      deletedBy: hnd.deletedBy || '07711370408',
+      deletedById: 'admin_main',
+      deleteReason: hnd.deleteReason || '',
+      originalData: hnd,
+    });
+  });
+
+  (externalExpenses || []).forEach((exp) => {
+    if (!isSoftDeletedDoc(exp)) return;
+    items.push({
+      id: `expense:${exp.id}`,
+      kind: 'transaction',
+      entityType: 'expense',
+      originalId: exp.id,
+      displayName: exp.description || '',
+      amount: Number(exp.amount) || 0,
+      date: exp.date || '',
+      subtitle: exp.notes || `أضافه: ${exp.createdBy || ''}`,
+      deletedAt: normalizeTimestampISO(exp.deletedAt) || exp.updatedAt || new Date().toISOString(),
+      deletedBy: exp.deletedBy || '07711370408',
+      deletedById: 'admin_main',
+      deleteReason: exp.deleteReason || '',
+      originalData: exp,
+    });
+  });
+
+  return items.sort((a, b) =>
+    String(b.deletedAt || '').localeCompare(String(a.deletedAt || ''))
+  );
 }
 
 // Immediately purge old Turn 1 cached demo key from browser storage
@@ -388,7 +496,7 @@ export async function loginWithPhonePin(phoneInput, secretInput) {
   }
 
   let found = accountsList
-    .filter((acc) => !isLegacySeedAccount(acc))
+    .filter((acc) => !isLegacySeedAccount(acc) && !isSoftDeletedDoc(acc))
     .find((acc) => {
       const accPhone = normalizeDigits(acc.phone).replace(/\D/g, '');
       return accPhone === cleanPhone && acc.active !== false;
@@ -500,28 +608,34 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
     state.reports.forEach((r) => repMap.set(r.id, r));
     pendingReports.forEach((r) => repMap.set(r.id, r));
 
-    const trashedIds = new Set(
-      (state.trashItems || []).map((t) => `${t.entityType}:${t.originalId}`)
-    );
+    const allAccounts = state.accounts || [];
+    const allCollections = Array.from(colMap.values());
+    const allHandovers = Array.from(hndMap.values());
+    const allExternalExpenses = state.externalExpenses || [];
 
-    const accounts = (state.accounts || []).filter(
-      (a) => !trashedIds.has(`account:${a.id}`) && !a.deletedAt
-    );
-    const collections = Array.from(colMap.values())
-      .filter((c) => !trashedIds.has(`collection:${c.id}`) && !c.deletedAt)
+    const trashItems = buildTrashItemsFromDocs({
+      accounts: allAccounts,
+      collections: allCollections,
+      handovers: allHandovers,
+      externalExpenses: allExternalExpenses,
+    });
+
+    const accounts = allAccounts.filter((a) => !isSoftDeletedDoc(a));
+    const collections = allCollections
+      .filter((c) => !isSoftDeletedDoc(c))
       .sort((a, b) =>
         String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
       );
-    const handovers = Array.from(hndMap.values())
-      .filter((h) => !trashedIds.has(`handover:${h.id}`) && !h.deletedAt)
+    const handovers = allHandovers
+      .filter((h) => !isSoftDeletedDoc(h))
       .sort((a, b) =>
         String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''))
       );
     const reports = Array.from(repMap.values()).sort((a, b) =>
       String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
     );
-    const externalExpenses = (state.externalExpenses || []).filter(
-      (e) => !trashedIds.has(`expense:${e.id}`) && !e.deletedAt
+    const externalExpenses = allExternalExpenses.filter(
+      (e) => !isSoftDeletedDoc(e)
     );
 
     onUpdate({
@@ -531,7 +645,7 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
       handovers,
       reports,
       externalExpenses,
-      trashItems: state.trashItems || [],
+      trashItems,
       mode: dataMode,
     });
   };
@@ -690,52 +804,6 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
   return () => {
     unsubscribers.forEach((u) => u());
     window.removeEventListener('munjiz-queue-updated', queueHandler);
-  };
-}
-
-// Dedicated Trash Bin listener (called ONLY when strict admin 07711370408 is signed in)
-export function subscribeToTrashItems({ onUpdate, onPermissionDenied }) {
-  if (!isFirebaseActive()) {
-    const snap = readDemoStore();
-    onUpdate?.(Array.isArray(snap.trashItems) ? snap.trashItems : []);
-    const listener = (next) => {
-      onUpdate?.(Array.isArray(next.trashItems) ? next.trashItems : []);
-    };
-    demoListeners.add(listener);
-    return () => demoListeners.delete(listener);
-  }
-
-  let active = true;
-  const unsub = onSnapshot(
-    query(collection(db, 'trash_items'), limit(200)),
-    (snap) => {
-      if (!active) return;
-      const items = snap.docs
-        .map((d) => d.data())
-        .sort((a, b) => String(b.deletedAt || '').localeCompare(String(a.deletedAt || '')));
-      onPermissionDenied?.(false);
-      onUpdate?.(items);
-    },
-    (err) => {
-      if (!active) return;
-      const code = err && typeof err === 'object' ? err.code : '';
-      const msg = err instanceof Error ? err.message : String(err || '');
-      const isPermDenied =
-        code === 'permission-denied' ||
-        msg.toLowerCase().includes('missing or insufficient permissions');
-      if (isPermDenied) {
-        onUpdate?.([]);
-        onPermissionDenied?.(true);
-        return;
-      }
-      handleFirestoreError(err, OperationType.LIST, 'trash_items');
-      onUpdate?.([]);
-    }
-  );
-
-  return () => {
-    active = false;
-    unsub();
   };
 }
 
@@ -1743,6 +1811,7 @@ function getDemoArrayKeyForEntity(entityType) {
 function stripTransientFields(obj) {
   const copy = { ...(obj || {}) };
   delete copy._pending;
+  delete copy.isDeleted;
   delete copy.deletedAt;
   delete copy.deletedBy;
   delete copy.deleteReason;
@@ -1757,12 +1826,11 @@ function buildTrashDoc({
   amount = 0,
   date = '',
   subtitle = '',
-  actor,
   reason = '',
   originalData,
 }) {
   return {
-    id: generateId('tr'),
+    id: `${entityType}:${String(originalId || '')}`,
     kind,
     entityType,
     originalId: String(originalId || ''),
@@ -1771,8 +1839,8 @@ function buildTrashDoc({
     date: sanitizeStr(date, 20),
     subtitle: sanitizeStr(subtitle, 300),
     deletedAt: new Date().toISOString(),
-    deletedBy: sanitizeStr(actor.name, 100),
-    deletedById: sanitizeStr(actor.id, 64),
+    deletedBy: '07711370408',
+    deletedById: 'admin_main',
     deleteReason: sanitizeStr(reason, 500),
     originalData: stripTransientFields(originalData),
   };
@@ -1781,13 +1849,22 @@ function buildTrashDoc({
 async function moveDocToTrashWithAudit({ trashItem, auditLog }) {
   const colName = getCollectionNameForEntity(trashItem.entityType);
   const demoKey = getDemoArrayKeyForEntity(trashItem.entityType);
+  const nowISO = new Date().toISOString();
 
   if (!isFirebaseActive()) {
     const store = readDemoStore();
     if (!Array.isArray(store[demoKey])) store[demoKey] = [];
-    store[demoKey] = store[demoKey].filter((x) => x.id !== trashItem.originalId);
-    if (!Array.isArray(store.trashItems)) store.trashItems = [];
-    store.trashItems.unshift(trashItem);
+    store[demoKey] = store[demoKey].map((x) =>
+      x.id === trashItem.originalId
+        ? {
+            ...x,
+            isDeleted: true,
+            deletedAt: nowISO,
+            deletedBy: '07711370408',
+            deleteReason: trashItem.deleteReason || '',
+          }
+        : x
+    );
     if (!Array.isArray(store.auditLogs)) store.auditLogs = [];
     store.auditLogs.unshift(auditLog);
     writeDemoStore(store);
@@ -1795,50 +1872,19 @@ async function moveDocToTrashWithAudit({ trashItem, auditLog }) {
     return trashItem;
   }
 
-  // Step 1: Save snapshot in trash_items FIRST before touching or deleting the source document
+  // Soft-delete directly on the original document (no trash_items write or direct deleteDoc needed)
   try {
-    await setDoc(doc(db, 'trash_items', trashItem.id), trashItem);
+    await updateDoc(doc(db, colName, trashItem.originalId), {
+      isDeleted: true,
+      deletedAt: serverTimestamp(),
+      deletedBy: '07711370408',
+      deleteReason: trashItem.deleteReason || '',
+    });
   } catch (err) {
-    throw handleFirestoreError(err, OperationType.CREATE, `trash_items/${trashItem.id}`);
+    throw handleFirestoreError(err, OperationType.UPDATE, `${colName}/${trashItem.originalId}`);
   }
 
-  // Step 2: Remove the source document; if direct delete is denied by live rules, try soft-marking deletedAt/deletedBy
-  try {
-    await deleteDoc(doc(db, colName, trashItem.originalId));
-  } catch (deleteErr) {
-    const dCode = deleteErr && typeof deleteErr === 'object' ? deleteErr.code : '';
-    const dMsg = deleteErr instanceof Error ? deleteErr.message : String(deleteErr || '');
-    const isPermDenied =
-      dCode === 'permission-denied' ||
-      dMsg.toLowerCase().includes('missing or insufficient permissions');
-
-    if (isPermDenied) {
-      try {
-        await updateDoc(doc(db, colName, trashItem.originalId), {
-          deletedAt: trashItem.deletedAt,
-          deletedBy: trashItem.deletedBy,
-          deleteReason: trashItem.deleteReason,
-        });
-      } catch (updateErr) {
-        // Roll back the trash_items snapshot so state remains consistent
-        await deleteDoc(doc(db, 'trash_items', trashItem.id)).catch(() => {});
-        throw handleFirestoreError(
-          updateErr,
-          OperationType.DELETE,
-          `${colName}/${trashItem.originalId}`
-        );
-      }
-    } else {
-      await deleteDoc(doc(db, 'trash_items', trashItem.id)).catch(() => {});
-      throw handleFirestoreError(
-        deleteErr,
-        OperationType.DELETE,
-        `${colName}/${trashItem.originalId}`
-      );
-    }
-  }
-
-  // Step 3: Record the move in audit_logs (after trash save + source removal succeeded)
+  // Record audit trail (best-effort so soft-delete succeeds cleanly even if audit rules differ)
   try {
     await setDoc(doc(db, 'audit_logs', auditLog.id), auditLog);
   } catch (auditErr) {
@@ -2051,15 +2097,11 @@ export async function restoreTrashItemWithAudit({ trashItem, actor }) {
   if (!isFirebaseActive()) {
     const store = readDemoStore();
     if (!Array.isArray(store[demoKey])) store[demoKey] = [];
-    const exists = store[demoKey].some((x) => x.id === trashItem.originalId);
-    if (!exists) {
-      store[demoKey].unshift(restoredData);
-    } else {
-      store[demoKey] = store[demoKey].map((x) =>
-        x.id === trashItem.originalId ? restoredData : x
-      );
-    }
-    store.trashItems = (store.trashItems || []).filter((t) => t.id !== trashItem.id);
+    store[demoKey] = store[demoKey].map((x) => {
+      if (x.id !== trashItem.originalId) return x;
+      const cleaned = stripTransientFields(x);
+      return { ...cleaned, isDeleted: false };
+    });
     if (!Array.isArray(store.auditLogs)) store.auditLogs = [];
     store.auditLogs.unshift(auditLog);
     writeDemoStore(store);
@@ -2067,16 +2109,25 @@ export async function restoreTrashItemWithAudit({ trashItem, actor }) {
     return auditLog;
   }
 
+  // Restore directly on the original document by setting isDeleted: false and removing deleted metadata
   try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, colName, trashItem.originalId), restoredData);
-    batch.delete(doc(db, 'trash_items', trashItem.id));
-    batch.set(doc(db, 'audit_logs', auditLog.id), auditLog);
-    await batch.commit();
-    return auditLog;
+    await updateDoc(doc(db, colName, trashItem.originalId), {
+      isDeleted: false,
+      deletedAt: deleteField(),
+      deletedBy: deleteField(),
+      deleteReason: deleteField(),
+    });
   } catch (err) {
-    throw handleFirestoreError(err, OperationType.WRITE, `restore/${trashItem.id}`);
+    throw handleFirestoreError(err, OperationType.UPDATE, `${colName}/${trashItem.originalId}`);
   }
+
+  try {
+    await setDoc(doc(db, 'audit_logs', auditLog.id), auditLog);
+  } catch (auditErr) {
+    handleFirestoreError(auditErr, OperationType.CREATE, `audit_logs/${auditLog.id}`);
+  }
+
+  return auditLog;
 }
 
 export async function permanentlyDeleteTrashItemWithAudit({
@@ -2085,9 +2136,12 @@ export async function permanentlyDeleteTrashItemWithAudit({
   reason = '',
 }) {
   assertStrictAdmin(actor);
-  if (!trashItem?.id) throw new Error('معرّف العنصر غير صالح.');
+  if (!trashItem?.id || !trashItem?.originalId) {
+    throw new Error('معرّف العنصر غير صالح.');
+  }
 
   const colName = getCollectionNameForEntity(trashItem.entityType);
+  const demoKey = getDemoArrayKeyForEntity(trashItem.entityType);
   const auditLog = buildDeletionAuditLog({
     refId: `perm_del_${trashItem.entityType}_${trashItem.originalId}`,
     actor,
@@ -2110,7 +2164,9 @@ export async function permanentlyDeleteTrashItemWithAudit({
 
   if (!isFirebaseActive()) {
     const store = readDemoStore();
-    store.trashItems = (store.trashItems || []).filter((t) => t.id !== trashItem.id);
+    if (Array.isArray(store[demoKey])) {
+      store[demoKey] = store[demoKey].filter((x) => x.id !== trashItem.originalId);
+    }
     if (!Array.isArray(store.auditLogs)) store.auditLogs = [];
     store.auditLogs.unshift(auditLog);
     writeDemoStore(store);
@@ -2118,18 +2174,20 @@ export async function permanentlyDeleteTrashItemWithAudit({
     return auditLog;
   }
 
+  // Permanent delete directly on the original document after strict confirmation
   try {
-    const batch = writeBatch(db);
-    batch.delete(doc(db, 'trash_items', trashItem.id));
-    if (trashItem.originalId) {
-      batch.delete(doc(db, colName, trashItem.originalId));
-    }
-    batch.set(doc(db, 'audit_logs', auditLog.id), auditLog);
-    await batch.commit();
-    return auditLog;
+    await deleteDoc(doc(db, colName, trashItem.originalId));
   } catch (err) {
-    throw handleFirestoreError(err, OperationType.DELETE, `trash_items/${trashItem.id}`);
+    throw handleFirestoreError(err, OperationType.DELETE, `${colName}/${trashItem.originalId}`);
   }
+
+  try {
+    await setDoc(doc(db, 'audit_logs', auditLog.id), auditLog);
+  } catch (auditErr) {
+    handleFirestoreError(auditErr, OperationType.CREATE, `audit_logs/${auditLog.id}`);
+  }
+
+  return auditLog;
 }
 
 // ---------- Admin Notifications Read Helpers ----------

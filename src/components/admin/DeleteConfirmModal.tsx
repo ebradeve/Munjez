@@ -88,7 +88,7 @@ export const DeleteConfirmModal: React.FC<DeleteConfirmModalProps> = ({
         lower.includes('insufficient permissions')
       ) {
         setErrorMsg(
-          `تم رفض العملية من Firestore (permission-denied): يرجى نشر قواعد الحماية المحدّثة في Firebase Console (trash_items وصلاحية delete). (${detail})`
+          `تعذّر تنفيذ العملية في Firestore (صلاحيات غير كافية): ${detail}`
         );
       } else {
         setErrorMsg(detail || 'تعذّر إتمام العملية، يرجى المحاولة مرة أخرى.');

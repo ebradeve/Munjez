@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Trash2, RotateCcw, UsersRound, Banknote, Loader2, AlertTriangle } from 'lucide-react';
+import { Trash2, RotateCcw, UsersRound, Banknote, Loader2 } from 'lucide-react';
 import type { Account, TrashItem } from '../../types';
 import { canManageAccounts } from '../../types';
 import {
@@ -19,7 +19,6 @@ import {
 interface TrashBinManagerProps {
   currentUser: Account;
   trashItems: TrashItem[];
-  rulesPending?: boolean;
   onSyncPulse: (state: 'sending' | 'synced') => void;
   onNotify: (msg: string, tone?: 'success' | 'warning' | 'error') => void;
 }
@@ -42,7 +41,6 @@ function getEntityLabel(item: TrashItem): string {
 export const TrashBinManager: React.FC<TrashBinManagerProps> = ({
   currentUser,
   trashItems,
-  rulesPending = false,
   onSyncPulse,
   onNotify,
 }) => {
@@ -209,22 +207,6 @@ export const TrashBinManager: React.FC<TrashBinManagerProps> = ({
             </button>
           </div>
         </div>
-
-        {rulesPending && (
-          <div
-            role="note"
-            className="flex items-start gap-2.5 rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs font-bold text-[#92400E] leading-relaxed"
-          >
-            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#F59E0B]" />
-            <span>
-              سلة الحذف غير مفعّلة في قواعد Firestore الحية بعد؛ أضف صلاحية{' '}
-              <code dir="ltr" className="px-1 rounded bg-amber-100/80">
-                trash_items
-              </code>{' '}
-              وصلاحيات الحذف في Firebase Console لتفعيل الحفظ والاسترجاع المباشر.
-            </span>
-          </div>
-        )}
 
         {visibleItems.length === 0 ? (
           <p className="text-center py-12 text-sm font-bold text-slate-500">

@@ -101,7 +101,6 @@ interface AdminDashboardProps {
   notifications: AppNotification[];
   alerts: AdminAlert[];
   trashItems?: TrashItem[];
-  trashRulesPending?: boolean;
   syncState: SyncState;
   pendingCount: number;
   dataMode: 'firebase' | 'demo';
@@ -124,7 +123,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   notifications,
   alerts,
   trashItems = [],
-  trashRulesPending = false,
   syncState,
   pendingCount,
   dataMode,
@@ -1797,7 +1795,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <TrashBinManager
                 currentUser={user}
                 trashItems={trashItems}
-                rulesPending={trashRulesPending}
                 onSyncPulse={onSyncPulse}
                 onNotify={onNotify}
               />

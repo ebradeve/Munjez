@@ -42,11 +42,6 @@ export function subscribeToAppData(opts: {
   onModeChange?: (mode: 'firebase' | 'demo') => void;
 }): () => void;
 
-export function subscribeToTrashItems(opts: {
-  onUpdate: (items: TrashItem[]) => void;
-  onPermissionDenied?: (denied: boolean) => void;
-}): () => void;
-
 export function addCollectionEntry(input: {
   collector: Account;
   housesCount: number;
