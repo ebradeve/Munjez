@@ -1,4 +1,5 @@
 import { initializeApp } from 'firebase/app';
+import { getAnalytics, isSupported as isAnalyticsSupported } from 'firebase/analytics';
 import { getAuth } from 'firebase/auth';
 import {
   collection,
@@ -18,7 +19,6 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import firebaseAppletConfig from '../../firebase-applet-config.json';
 import { HOUSE_FEE_IQD } from '../types';
 import { buildSeedData, PRESET_ACCOUNTS } from '../constants/seedData';
 import { generateId, normalizeDigits, sanitizeStr, todayISO } from '../utils/format';
@@ -173,7 +173,19 @@ try {
   // ignore
 }
 
-// Resolve Firebase configuration (env vars for Vercel override applet config)
+// User's own Firebase project configuration (munjez-e8163)
+const USER_FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyAXFLjZHw-wKidPr3vtaw5Xem2KJAXbFGU',
+  authDomain: 'munjez-e8163.firebaseapp.com',
+  projectId: 'munjez-e8163',
+  storageBucket: 'munjez-e8163.firebasestorage.app',
+  messagingSenderId: '639975763735',
+  appId: '1:639975763735:web:cf48a51cc1cecf53615152',
+  measurementId: 'G-H1FW030ESR',
+  firestoreDatabaseId: '(default)',
+};
+
+// Resolve Firebase configuration (VITE_FIREBASE_* env vars for Vercel override default config)
 function resolveFirebaseConfig() {
   const envKey = import.meta.env?.VITE_FIREBASE_API_KEY;
   if (envKey) {
@@ -184,32 +196,44 @@ function resolveFirebaseConfig() {
       storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
       messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
       appId: import.meta.env.VITE_FIREBASE_APP_ID,
+      measurementId: import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || '',
       firestoreDatabaseId: import.meta.env.VITE_FIREBASE_DATABASE_ID || '(default)',
     };
   }
-  if (firebaseAppletConfig?.apiKey && firebaseAppletConfig?.projectId) {
-    return firebaseAppletConfig;
-  }
-  return null;
+  return USER_FIREBASE_CONFIG;
 }
 
 const resolvedConfig = resolveFirebaseConfig();
 let app = null;
 let db = null;
 let auth = null;
+let analytics = null;
 let dataMode = 'demo';
 
 if (resolvedConfig) {
   try {
     app = initializeApp(resolvedConfig);
-    db = getFirestore(app, resolvedConfig.firestoreDatabaseId);
+    db = getFirestore(app, resolvedConfig.firestoreDatabaseId || '(default)');
     auth = getAuth(app);
     dataMode = 'firebase';
+    if (typeof window !== 'undefined' && resolvedConfig.measurementId) {
+      isAnalyticsSupported()
+        .then((supported) => {
+          if (supported && app) {
+            analytics = getAnalytics(app);
+          }
+        })
+        .catch(() => {
+          // Ignore analytics errors in restricted iframes, offline mode, or ad blockers
+        });
+    }
   } catch (err) {
     console.warn('Firebase init failed, switching to Demo mode:', err);
     dataMode = 'demo';
   }
 }
+
+export { analytics };
 
 export function getDataMode() {
   return dataMode;
