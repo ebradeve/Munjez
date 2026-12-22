@@ -1,0 +1,177 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userRole() {
+      return hasUserDoc() ? userDoc().data.role : null;
+    }
+
+    function userPhone() {
+      return hasUserDoc() ? userDoc().data.phone : null;
+    }
+
+    function isActiveUser() {
+      return hasUserDoc() && userDoc().data.active == true;
+    }
+
+    function isAccountAdminOnly() {
+      return isActiveUser()
+        && userRole() == 'admin'
+        && (userPhone() == '07711370408' || userPhone() == '+9647711370408');
+    }
+
+    function isFinanceViewer() {
+      return isActiveUser() && (userRole() in ['admin', 'owner', 'manager']);
+    }
+
+    function isCollector() {
+      return isActiveUser() && userRole() == 'collector';
+    }
+
+    function isOwnerOf(docData) {
+      return isSignedIn() && docData.collectorId == request.auth.uid;
+    }
+
+    function validCredentialFields(data) {
+      return data.role is string
+        && data.role in ['collector', 'manager', 'owner', 'admin']
+        && (
+          (
+            data.role == 'admin'
+            && (
+              (data.password is string && data.password.size() >= 6)
+              || (data.passwordHash is string && data.passwordHash.size() > 0)
+            )
+          )
+          || (
+            data.role in ['collector', 'manager', 'owner']
+            && (
+              (data.pin is string && data.pin.size() >= 4)
+              || (data.pinHash is string && data.pinHash.size() > 0)
+            )
+          )
+        );
+    }
+
+    match /users/{userId} {
+      allow read: if isAccountAdminOnly() || (isSignedIn() && request.auth.uid == userId);
+
+      allow create: if isAccountAdminOnly()
+        && request.resource.data.active is bool
+        && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && request.resource.data.phone is string && request.resource.data.phone.size() >= 10
+        && validCredentialFields(request.resource.data);
+
+      allow update: if (
+        isAccountAdminOnly()
+        && validCredentialFields(request.resource.data)
+      ) || (
+        isCollector()
+        && request.auth.uid == userId
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.active == resource.data.active
+        && request.resource.data.phone == resource.data.phone
+        && request.resource.data.pin == resource.data.pin
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['boundDeviceId', 'boundDeviceAgent', 'boundAt', 'lastLoginAt'])
+      );
+
+      allow delete: if false;
+    }
+
+    match /collections/{docId} {
+      allow read: if isFinanceViewer() || (isCollector() && isOwnerOf(resource.data));
+      allow create: if isCollector()
+        && request.resource.data.collectorId == request.auth.uid
+        && request.resource.data.housesCount is number && request.resource.data.housesCount >= 0
+        && request.resource.data.receivedAmount is number && request.resource.data.receivedAmount >= 0
+        && request.resource.data.mode in ['solo', 'pair']
+        && (
+          !(request.resource.data.freeStickersCount is number)
+          || request.resource.data.freeStickersCount == 0
+          || (
+            request.resource.data.freeStickersCount > 0
+            && request.resource.data.freeStickersReason is string
+            && request.resource.data.freeStickersReason.size() > 0
+          )
+        );
+      allow update: if isFinanceViewer() || (
+        isCollector()
+        && isOwnerOf(resource.data)
+        && request.resource.data.collectorId == resource.data.collectorId
+      );
+      allow delete: if false;
+    }
+
+    match /stickers_inventory/{inventoryId} {
+      allow read: if isFinanceViewer() || (isCollector() && resource.data.collectorId == request.auth.uid);
+      allow create, update, delete: if isFinanceViewer();
+    }
+
+    match /audit_logs/{logId} {
+      allow read: if isFinanceViewer() || (isCollector() && resource.data.collectorId == request.auth.uid);
+      allow create: if (isCollector() || isFinanceViewer()) && request.resource.data.actorId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /handovers/{handoverId} {
+      allow read: if isFinanceViewer() || (isCollector() && isOwnerOf(resource.data));
+      allow create: if isCollector()
+        && request.resource.data.collectorId == request.auth.uid
+        && request.resource.data.amount is number && request.resource.data.amount > 0;
+      allow update: if isFinanceViewer();
+      allow delete: if false;
+    }
+
+    match /reports/{reportId} {
+      allow read: if isFinanceViewer() || (isCollector() && isOwnerOf(resource.data));
+      allow create: if isCollector() && request.resource.data.collectorId == request.auth.uid;
+      allow update: if isFinanceViewer();
+      allow delete: if false;
+    }
+
+    match /external_accounts/{docId} {
+      allow read, write: if isFinanceViewer();
+    }
+
+    match /login_logs/{logId} {
+      allow read: if isAccountAdminOnly();
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    match /notifications/{notifId} {
+      allow read, update: if isFinanceViewer();
+      allow create: if isSignedIn() && isActiveUser();
+      allow delete: if false;
+    }
+
+    match /broadcast_alerts/{alertId} {
+      allow create, delete: if isFinanceViewer();
+      allow read: if isFinanceViewer() || (
+        isCollector()
+        && (resource.data.target == 'all' || request.auth.uid in resource.data.targetIds)
+      );
+      allow update: if isFinanceViewer() || (
+        isCollector()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['acknowledgedBy'])
+      );
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
