@@ -110,8 +110,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   ];
 
   return (
-    <div dir="rtl" className="min-h-screen bg-[#F8FAFC] flex flex-col">
-      <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+    <div dir="rtl" className="min-h-screen app-dvh bg-[#F8FAFC] flex flex-col">
+      <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200/80 safe-header sm:px-6 lg:px-8 flex items-center justify-between gap-3">
         <BrandMark size="sm" />
         <div className="flex items-center gap-2 sm:gap-3">
           <div className="hidden sm:block">
@@ -133,7 +133,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-8 sm:py-12 space-y-6">
+      <main className="flex-1 w-full max-w-5xl mx-auto px-safe sm:px-6 py-8 sm:py-12 pb-safe space-y-6">
         {/* Welcome Hero Card */}
         <section className="rounded-3xl bg-[#0F172A] text-white p-6 sm:p-9 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-6">
           <div className="space-y-2.5">

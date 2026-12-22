@@ -61,9 +61,9 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
   return (
     <div
       dir="rtl"
-      className="min-h-screen bg-[#F8FAFC] flex flex-col justify-between"
+      className="min-h-screen app-dvh bg-[#F8FAFC] flex flex-col justify-between pt-safe"
     >
-      <div className="flex-1 flex items-center justify-center px-4 py-8 sm:py-12">
+      <div className="flex-1 flex items-center justify-center px-safe py-8 sm:py-12">
         <div className="w-full max-w-[1040px] grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-10 items-stretch">
           {/* Desktop Brand Panel */}
           <div className="hidden lg:flex lg:col-span-5 flex-col justify-between rounded-3xl bg-[#0F172A] text-white p-9 shadow-sm">
@@ -222,7 +222,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({ onLoginSuccess }) => {
         </div>
       </div>
 
-      <footer className="py-4 text-center text-xs font-semibold text-slate-500">
+      <footer className="py-4 pb-safe px-safe text-center text-xs font-semibold text-slate-500">
         مُنجز لإدارة الجباية الميدانية · جميع الحسابات مُدارة من قِبل الإدارة فقط
       </footer>
     </div>

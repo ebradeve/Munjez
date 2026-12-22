@@ -21,6 +21,7 @@ import {
   Home,
   UsersRound,
   BellRing,
+  Image as ImageIcon,
 } from 'lucide-react';
 import type {
   Account,
@@ -38,7 +39,9 @@ import type {
 import { canManageAccounts } from '../../types';
 import {
   confirmHandoverStatus,
-  deleteExternalExpense,
+  deleteCollectionWithAudit,
+  deleteExternalExpenseWithAudit,
+  deleteHandoverWithAudit,
   markAllNotificationsRead,
   markNotificationRead,
   markReportRead,
@@ -66,6 +69,14 @@ import { PrintReport } from './PrintReport';
 import { NotificationsBell } from './NotificationsBell';
 import { AccountsManager } from './AccountsManager';
 import { AdminAlertsManager } from './AdminAlertsManager';
+import {
+  ReportImageExportModal,
+  type ExportPeriod,
+} from './ReportImageExportModal';
+import {
+  DeleteConfirmModal,
+  type DeleteModalTarget,
+} from './DeleteConfirmModal';
 
 type AdminTab =
   | 'overview'
@@ -173,11 +184,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [expNotes, setExpNotes] = useState('');
   const [expError, setExpError] = useState('');
   const [savingExp, setSavingExp] = useState(false);
-  const [deletingExpId, setDeletingExpId] = useState<string | null>(null);
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [printTimestamp, setPrintTimestamp] = useState(() =>
     new Date().toISOString()
   );
+  const [showExportImageModal, setShowExportImageModal] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<{
+    modalTarget: DeleteModalTarget;
+    record: CollectionEntry | Handover | ExternalExpense;
+  } | null>(null);
 
   const collectors = useMemo(
     () => accounts.filter((a) => a.role === 'collector'),
@@ -387,19 +401,96 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setExpError('');
   };
 
-  const handleDeleteExpense = async (id: string) => {
-    setDeletingExpId(id);
+  const openDeleteCollectionModal = (entry: CollectionEntry) => {
+    if (!allowAccountManagement) return;
+    setPendingDelete({
+      record: entry,
+      modalTarget: {
+        kind: 'amount',
+        entity: 'collection',
+        id: entry.id,
+        title: 'حركة جباية',
+        personName: entry.collectorName,
+        amount: entry.actualAmount,
+        date: entry.date,
+        extraInfo: `عدد المنازل: ${entry.housesCount} · ${
+          entry.collectionMode === 'pair'
+            ? `مع زميله (${entry.partnerName})`
+            : 'لوحده'
+        }`,
+      },
+    });
+  };
+
+  const openDeleteHandoverModal = (handover: Handover) => {
+    if (!allowAccountManagement) return;
+    setPendingDelete({
+      record: handover,
+      modalTarget: {
+        kind: 'amount',
+        entity: 'handover',
+        id: handover.id,
+        title: 'تسليم مبلغ للإدارة',
+        personName: handover.collectorName,
+        amount: handover.amount,
+        date: handover.date,
+        extraInfo: handover.note || undefined,
+      },
+    });
+  };
+
+  const openDeleteExpenseModal = (exp: ExternalExpense) => {
+    if (!allowAccountManagement) return;
+    setPendingDelete({
+      record: exp,
+      modalTarget: {
+        kind: 'amount',
+        entity: 'expense',
+        id: exp.id,
+        title: 'حساب خارجي',
+        personName: exp.createdBy || exp.description,
+        amount: exp.amount,
+        date: exp.date,
+        extraInfo: exp.description,
+      },
+    });
+  };
+
+  const handleConfirmDeleteAmount = async (reason: string) => {
+    if (!pendingDelete || pendingDelete.modalTarget.kind !== 'amount') return;
+    const { entity } = pendingDelete.modalTarget;
     onSyncPulse('sending');
     try {
-      await deleteExternalExpense(id);
+      if (entity === 'collection') {
+        await deleteCollectionWithAudit({
+          entry: pendingDelete.record as CollectionEntry,
+          actor: user,
+          reason,
+        });
+      } else if (entity === 'handover') {
+        await deleteHandoverWithAudit({
+          handover: pendingDelete.record as Handover,
+          actor: user,
+          reason,
+        });
+      } else {
+        const exp = pendingDelete.record as ExternalExpense;
+        await deleteExternalExpenseWithAudit({
+          expense: exp,
+          actor: user,
+          reason,
+        });
+        if (editingExpenseId === exp.id) resetExpenseForm();
+      }
       onSyncPulse('synced');
-      setConfirmDeleteId(null);
-      if (editingExpenseId === id) resetExpenseForm();
-      onNotify('تم حذف الحساب الخارجي بنجاح.', 'success');
-    } catch {
-      onNotify('تعذّر حذف الحساب الخارجي.', 'error');
-    } finally {
-      setDeletingExpId(null);
+      setPendingDelete(null);
+      onNotify(
+        'تم حذف المبلغ وإعادة احتساب الإجماليات وتسجيل العملية في سجل المراجعة.',
+        'success'
+      );
+    } catch (err) {
+      onSyncPulse('synced');
+      throw err;
     }
   };
 
@@ -417,7 +508,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setPeriod('all');
     setDrawerOpen(false);
     setAuditModalEntry(null);
-    setConfirmDeleteId(null);
+    setPendingDelete(null);
     resetExpenseForm();
     if (typeof window !== 'undefined') {
       window.history.replaceState({ view: 'home' }, '', '/');
@@ -516,7 +607,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   ];
 
   return (
-    <div dir="rtl" className="min-h-screen bg-[#F8FAFC]">
+    <div dir="rtl" className="min-h-screen app-dvh bg-[#F8FAFC]">
       {/* Dedicated Print / PDF Layout */}
       <PrintReport
         adminName={user.name}
@@ -532,7 +623,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       />
 
       {/* Interactive Screen Layout (Hidden during PDF Print) */}
-      <div className="no-print flex flex-col lg:flex-row min-h-screen">
+      <div className="no-print flex flex-col lg:flex-row min-h-screen app-dvh">
         {/* Desktop Sidebar (RTL Right Side) */}
         <aside className="hidden lg:flex lg:w-72 lg:flex-col lg:fixed lg:inset-y-0 lg:right-0 bg-[#0F172A] text-white z-30">
           <div className="p-6 border-b border-white/10">
@@ -605,7 +696,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         {drawerOpen && (
           <div className="fixed inset-0 z-50 lg:hidden flex">
             <div className="w-80 max-w-[85vw] bg-[#0F172A] text-white h-full flex flex-col shadow-2xl animate-slide-up">
-              <div className="p-5 border-b border-white/10 flex items-center justify-between">
+              <div className="px-5 pb-5 safe-drawer-top border-b border-white/10 flex items-center justify-between">
                 <BrandMark size="sm" inverted />
                 <button
                   type="button"
@@ -626,7 +717,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </p>
                 </div>
               </div>
-              <nav className="flex-1 p-4 space-y-2 overflow-y-auto">
+              <nav className="flex-1 p-4 space-y-2 overflow-y-auto overscroll-contain">
                 <button
                   type="button"
                   onClick={handleGoHome}
@@ -682,9 +773,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         )}
 
         {/* Main Workspace */}
-        <div className="flex-1 lg:pr-72 flex flex-col min-h-screen">
+        <div className="flex-1 lg:pr-72 flex flex-col min-h-screen app-dvh">
           {/* Top Header */}
-          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-2 sm:gap-3">
+          <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200/80 safe-header sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-3">
             <div className="flex items-center gap-2 sm:gap-3 min-w-0">
               <button
                 type="button"
@@ -737,8 +828,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
               <button
                 type="button"
+                onClick={() => setShowExportImageModal(true)}
+                className="min-h-[42px] px-2.5 sm:px-3.5 rounded-xl bg-[#10B981] hover:bg-[#059669] text-white text-xs sm:text-sm font-bold flex items-center gap-1.5 transition-colors whitespace-nowrap"
+                title="حفظ صورة كاملة للتقرير (يومي / أسبوعي / شهري)"
+              >
+                <ImageIcon className="w-4 h-4 shrink-0" />
+                <span className="hidden md:inline">حفظ صورة للتقرير</span>
+                <span className="md:hidden">صورة</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={handlePrintPDF}
-                className="min-h-[42px] px-3 sm:px-4 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs sm:text-sm font-bold flex items-center gap-2 transition-colors whitespace-nowrap"
+                className="min-h-[42px] px-2.5 sm:px-4 rounded-xl bg-[#0F172A] hover:bg-[#1E293B] text-white text-xs sm:text-sm font-bold flex items-center gap-2 transition-colors whitespace-nowrap"
               >
                 <Printer className="w-4 h-4 shrink-0" />
                 <span className="hidden sm:inline">طباعة / حفظ التقرير PDF</span>
@@ -747,7 +849,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           </header>
 
-          <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+          <main className="flex-1 w-full max-w-7xl mx-auto px-safe sm:px-6 lg:px-8 py-6 pb-safe space-y-6">
             {/* Mobile Sync Status + Period Filter Bar */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div
@@ -902,7 +1004,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </p>
                     </div>
                   </div>
-                  <div className="overflow-x-auto">
+                  <div className="table-scroll">
                     <table className="w-full text-sm">
                       <thead className="bg-slate-50 text-slate-600 text-xs">
                         <tr>
@@ -1172,7 +1274,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                             </p>
                           </div>
 
-                          <div className="shrink-0">
+                          <div className="shrink-0 flex items-center gap-2">
                             {h.status === 'pending' ? (
                               <button
                                 type="button"
@@ -1187,6 +1289,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <CheckCircle2 className="w-4 h-4" />
                                 <span>تم التأكيد</span>
                               </span>
+                            )}
+                            {allowAccountManagement && !h._pending && (
+                              <button
+                                type="button"
+                                onClick={() => openDeleteHandoverModal(h)}
+                                className="min-h-[44px] px-3 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-[#DC2626] text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>حذف مبلغ</span>
+                              </button>
                             )}
                           </div>
                         </div>
@@ -1230,7 +1342,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     لا توجد إدخالات جباية مطابقة للفلتر المحدد.
                   </p>
                 ) : (
-                  <div className="overflow-x-auto">
+                  <div className="table-scroll">
                     <table className="w-full text-sm">
                       <thead className="bg-slate-50 text-slate-600 text-xs">
                         <tr>
@@ -1322,21 +1434,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 )}
                               </td>
                               <td className="px-5 py-3.5 whitespace-nowrap">
-                                {c.isEdited ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => setAuditModalEntry(c)}
-                                    className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-amber-50 border border-amber-300 text-[#92400E] hover:bg-amber-100 text-xs font-extrabold transition-colors"
-                                  >
-                                    <History className="w-3.5 h-3.5 text-[#F59E0B]" />
-                                    <span>تم التعديل ({c.editCount})</span>
-                                  </button>
-                                ) : (
-                                  <span className="text-xs font-bold text-slate-500">
-                                    أصلية
-                                    {logsForRow.length > 0 && ' · مراجعة'}
-                                  </span>
-                                )}
+                                <div className="flex items-center gap-2">
+                                  {c.isEdited ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setAuditModalEntry(c)}
+                                      className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-amber-50 border border-amber-300 text-[#92400E] hover:bg-amber-100 text-xs font-extrabold transition-colors"
+                                    >
+                                      <History className="w-3.5 h-3.5 text-[#F59E0B]" />
+                                      <span>تم التعديل ({c.editCount})</span>
+                                    </button>
+                                  ) : (
+                                    <span className="text-xs font-bold text-slate-500">
+                                      أصلية
+                                      {logsForRow.length > 0 && ' · مراجعة'}
+                                    </span>
+                                  )}
+                                  {allowAccountManagement && !c._pending && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openDeleteCollectionModal(c)}
+                                      className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-[#DC2626] text-xs font-bold transition-colors whitespace-nowrap"
+                                    >
+                                      <Trash2 className="w-3.5 h-3.5" />
+                                      <span>حذف مبلغ</span>
+                                    </button>
+                                  )}
+                                </div>
                               </td>
                             </tr>
                           );
@@ -1609,23 +1733,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                                 <span>تعديل</span>
                               </button>
 
-                              {confirmDeleteId === exp.id ? (
+                              {allowAccountManagement && (
                                 <button
                                   type="button"
-                                  disabled={deletingExpId === exp.id}
-                                  onClick={() => handleDeleteExpense(exp.id)}
-                                  className="min-h-[38px] px-3 rounded-lg bg-[#EF4444] text-white text-xs font-bold"
-                                >
-                                  {deletingExpId === exp.id ? '...' : 'تأكيد الحذف'}
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() => setConfirmDeleteId(exp.id)}
-                                  className="min-h-[38px] px-3 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-[#DC2626] text-xs font-bold flex items-center gap-1"
+                                  onClick={() => openDeleteExpenseModal(exp)}
+                                  className="min-h-[38px] px-3 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-[#DC2626] text-xs font-bold flex items-center gap-1 whitespace-nowrap"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
-                                  <span>حذف</span>
+                                  <span>حذف مبلغ</span>
                                 </button>
                               )}
                             </div>
@@ -1654,6 +1769,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <AccountsManager
                 currentUser={user}
                 accounts={accounts}
+                collections={collections}
+                handovers={handovers}
                 onSyncPulse={onSyncPulse}
                 onNotify={onNotify}
               />
@@ -1668,6 +1785,33 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           entry={auditModalEntry}
           logs={auditLogs.filter((l) => l.collectionId === auditModalEntry.id)}
           onClose={() => setAuditModalEntry(null)}
+        />
+      )}
+
+      {/* Full Report Image Export Modal (Daily / Weekly / Monthly) */}
+      {showExportImageModal && (
+        <ReportImageExportModal
+          adminName={user.name}
+          initialPeriod={
+            (period === 'daily' || period === 'weekly' || period === 'monthly'
+              ? period
+              : 'daily') as ExportPeriod
+          }
+          collectors={collectors}
+          collections={collections}
+          handovers={handovers}
+          externalExpenses={externalExpenses}
+          onClose={() => setShowExportImageModal(false)}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* Admin-Only Delete Amount Confirmation Modal */}
+      {pendingDelete && (
+        <DeleteConfirmModal
+          target={pendingDelete.modalTarget}
+          onClose={() => setPendingDelete(null)}
+          onConfirm={handleConfirmDeleteAmount}
         />
       )}
     </div>

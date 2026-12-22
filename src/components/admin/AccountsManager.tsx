@@ -11,18 +11,24 @@ import {
   CheckCircle2,
   X,
 } from 'lucide-react';
-import type { Account, UserRole } from '../../types';
-import { canManageAccounts, isAdminRole } from '../../types';
+import type { Account, CollectionEntry, Handover, UserRole } from '../../types';
+import { canManageAccounts, getRoleLabel, isAdminRole } from '../../types';
 import {
-  deleteAccountById,
+  deleteAccountWithAudit,
   saveAccount,
   toggleAccountActive,
 } from '../../services/dataService';
 import { normalizeDigits } from '../../utils/format';
+import {
+  DeleteConfirmModal,
+  type DeleteModalTarget,
+} from './DeleteConfirmModal';
 
 interface AccountsManagerProps {
   currentUser: Account;
   accounts: Account[];
+  collections?: CollectionEntry[];
+  handovers?: Handover[];
   onSyncPulse: (state: 'sending' | 'synced') => void;
   onNotify: (msg: string, tone?: 'success' | 'warning' | 'error') => void;
 }
@@ -30,6 +36,8 @@ interface AccountsManagerProps {
 export const AccountsManager: React.FC<AccountsManagerProps> = ({
   currentUser,
   accounts,
+  collections = [],
+  handovers = [],
   onSyncPulse,
   onNotify,
 }) => {
@@ -43,7 +51,10 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    account: Account;
+    modalTarget: DeleteModalTarget;
+  } | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const activeAdminCount = useMemo(
@@ -226,28 +237,57 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
     }
   };
 
-  const handleDelete = async (acc: Account) => {
+  const openDeletePersonModal = (acc: Account) => {
     if (isAdminRole(acc.role) && activeAdminCount <= 1) {
       onNotify('لا يمكن حذف آخر حساب إدارة فعّال في النظام.', 'error');
-      setConfirmDeleteId(null);
       return;
     }
     if (acc.id === currentUser.id) {
       onNotify('لا يمكنك حذف الحساب الذي تستخدمه حالياً.', 'warning');
-      setConfirmDeleteId(null);
       return;
     }
+    const linkedCols = collections.filter((c) => c.collectorId === acc.id);
+    const linkedHnds = handovers.filter((h) => h.collectorId === acc.id);
+    setDeleteTarget({
+      account: acc,
+      modalTarget: {
+        kind: 'person',
+        id: acc.id,
+        name: acc.name,
+        phone: acc.phone,
+        roleLabel: getRoleLabel(acc.role),
+        linkedCollectionsCount: linkedCols.length,
+        linkedCollectionsAmount: linkedCols.reduce(
+          (s, c) => s + (c.actualAmount || 0),
+          0
+        ),
+        linkedHandoversCount: linkedHnds.length,
+        linkedHandoversAmount: linkedHnds.reduce(
+          (s, h) => s + (h.amount || 0),
+          0
+        ),
+      },
+    });
+  };
 
+  const handleConfirmDeletePerson = async (reason: string) => {
+    if (!deleteTarget) return;
+    const acc = deleteTarget.account;
     setBusyId(acc.id);
     onSyncPulse('sending');
     try {
-      await deleteAccountById(acc.id);
+      await deleteAccountWithAudit({
+        targetAccount: acc,
+        actor: currentUser,
+        reason,
+      });
       onSyncPulse('synced');
-      setConfirmDeleteId(null);
       if (editingId === acc.id) resetForm();
-      onNotify(`تم حذف حساب ${acc.name} بنجاح.`, 'success');
-    } catch {
-      onNotify('تعذّر حذف الحساب.', 'error');
+      setDeleteTarget(null);
+      onNotify(`تم حذف حساب ${acc.name} وتسجيل العملية في سجل المراجعة.`, 'success');
+    } catch (err) {
+      onSyncPulse('synced');
+      throw err;
     } finally {
       setBusyId(null);
     }
@@ -487,7 +527,7 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
             </div>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="table-scroll">
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-slate-600 text-xs">
                 <tr>
@@ -579,26 +619,15 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
                             <span>{acc.active === false ? 'تفعيل' : 'تعطيل'}</span>
                           </button>
 
-                          {confirmDeleteId === acc.id ? (
-                            <button
-                              type="button"
-                              disabled={busyId === acc.id}
-                              onClick={() => handleDelete(acc)}
-                              className="min-h-[34px] px-2.5 rounded-lg bg-[#EF4444] text-white text-xs font-bold"
-                            >
-                              {busyId === acc.id ? '...' : 'تأكيد الحذف'}
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              disabled={isLastAdmin || isSelf}
-                              onClick={() => setConfirmDeleteId(acc.id)}
-                              className="min-h-[34px] px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-[#DC2626] text-xs font-bold flex items-center gap-1 disabled:opacity-40"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>حذف</span>
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            disabled={isLastAdmin || isSelf || busyId === acc.id}
+                            onClick={() => openDeletePersonModal(acc)}
+                            className="min-h-[34px] px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-[#DC2626] text-xs font-bold flex items-center gap-1 disabled:opacity-40 whitespace-nowrap"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>حذف شخص</span>
+                          </button>
                         </div>
                       </td>
                     </tr>
@@ -618,6 +647,14 @@ export const AccountsManager: React.FC<AccountsManagerProps> = ({
           </div>
         </div>
       </div>
+
+      {deleteTarget && (
+        <DeleteConfirmModal
+          target={deleteTarget.modalTarget}
+          onClose={() => setDeleteTarget(null)}
+          onConfirm={handleConfirmDeletePerson}
+        />
+      )}
     </div>
   );
 };

@@ -88,7 +88,7 @@ service cloud.firestore {
              .hasOnly(['boundDeviceId', 'boundDeviceAgent', 'boundAt', 'lastLoginAt'])
       );
 
-      allow delete: if false;
+      allow delete: if isAccountAdminOnly();
     }
 
     match /collections/{docId} {
@@ -112,7 +112,7 @@ service cloud.firestore {
         && isOwnerOf(resource.data)
         && request.resource.data.collectorId == resource.data.collectorId
       );
-      allow delete: if false;
+      allow delete: if isAccountAdminOnly();
     }
 
     match /stickers_inventory/{inventoryId} {
@@ -132,7 +132,7 @@ service cloud.firestore {
         && request.resource.data.collectorId == request.auth.uid
         && request.resource.data.amount is number && request.resource.data.amount > 0;
       allow update: if isFinanceViewer();
-      allow delete: if false;
+      allow delete: if isAccountAdminOnly();
     }
 
     match /reports/{reportId} {
@@ -143,7 +143,8 @@ service cloud.firestore {
     }
 
     match /external_accounts/{docId} {
-      allow read, write: if isFinanceViewer();
+      allow read, create, update: if isFinanceViewer();
+      allow delete: if isAccountAdminOnly();
     }
 
     match /login_logs/{logId} {

@@ -41,12 +41,141 @@
   font-variant-numeric: tabular-nums;
 }
 
+.app-dvh {
+  min-height: 100vh;
+  min-height: 100dvh;
+}
+
 .pb-safe {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
 .pt-safe {
   padding-top: max(0rem, env(safe-area-inset-top));
+}
+
+.pl-safe {
+  padding-left: env(safe-area-inset-left);
+}
+
+.pr-safe {
+  padding-right: env(safe-area-inset-right);
+}
+
+.px-safe {
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+}
+
+.safe-header {
+  padding-top: env(safe-area-inset-top);
+  padding-left: max(1rem, env(safe-area-inset-left));
+  padding-right: max(1rem, env(safe-area-inset-right));
+  min-height: calc(4rem + env(safe-area-inset-top));
+}
+
+.safe-drawer-top {
+  padding-top: max(1.25rem, env(safe-area-inset-top));
+}
+
+.safe-bottom-nav {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+.safe-toast-top {
+  top: max(1rem, calc(env(safe-area-inset-top) + 0.5rem));
+}
+
+.safe-main-bottom {
+  padding-bottom: max(6.25rem, calc(5.25rem + env(safe-area-inset-bottom)));
+}
+
+@media (min-width: 1024px) {
+  .safe-main-bottom {
+    padding-bottom: 2.5rem;
+  }
+}
+
+.table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-x: contain;
+}
+
+/* Prevent horizontal layout break while keeping position: sticky functional */
+body {
+  overflow-x: clip;
+}
+
+/* iPhone / iPad (Safari & installed PWA): prevent auto-zoom on inputs, lock 100dvh */
+html[data-device="ios"] input,
+html[data-device="ios"] select,
+html[data-device="ios"] textarea,
+html[data-device="tablet"] input,
+html[data-device="tablet"] select,
+html[data-device="tablet"] textarea {
+  font-size: max(16px, 1em);
+}
+
+html[data-device="ios"] .min-h-screen,
+html[data-device="tablet"] .min-h-screen {
+  min-height: 100dvh;
+}
+
+html[data-device="ios"] .overflow-y-auto,
+html[data-device="tablet"] .overflow-y-auto {
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Android (Chrome & PWA): contain vertical overscroll inside lists & expand bottom clearance */
+html[data-device="android"] .min-h-screen {
+  min-height: 100dvh;
+}
+
+html[data-device="android"] .overflow-y-auto,
+html[data-device="android"] nav,
+html[data-device="android"] .table-scroll {
+  overscroll-behavior-y: contain;
+}
+
+html[data-device="android"] .safe-bottom-nav {
+  padding-bottom: max(0.875rem, calc(env(safe-area-inset-bottom) + 0.5rem));
+}
+
+html[data-device="android"] .safe-main-bottom {
+  padding-bottom: max(7rem, calc(6rem + env(safe-area-inset-bottom)));
+}
+
+/* Landscape compact padding on mobile */
+html[data-device="ios"][data-orientation="landscape"] .safe-header,
+html[data-device="android"][data-orientation="landscape"] .safe-header {
+  min-height: calc(3.5rem + env(safe-area-inset-top));
+}
+
+/* Small screens (< 430px): keep RTL tables cleanly scrollable without crowding */
+@media (max-width: 429px) {
+  html {
+    direction: rtl;
+  }
+
+  .table-scroll {
+    width: 100%;
+    direction: rtl;
+    touch-action: pan-x pan-y;
+  }
+
+  .table-scroll table {
+    min-width: 560px;
+  }
+
+  .table-scroll th,
+  .table-scroll td {
+    padding-left: 0.625rem;
+    padding-right: 0.625rem;
+    font-size: 12px;
+  }
 }
 
 @keyframes slideUp {

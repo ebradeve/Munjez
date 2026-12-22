@@ -399,7 +399,7 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
     auditLogs.filter((l) => l.collectionId === collectionId);
 
   return (
-    <div dir="rtl" className="min-h-screen bg-[#F8FAFC] flex flex-col lg:flex-row">
+    <div dir="rtl" className="min-h-screen app-dvh bg-[#F8FAFC] flex flex-col lg:flex-row">
       {/* Desktop Sidebar (RTL Right Side) */}
       <aside className="hidden lg:flex lg:w-72 lg:flex-col lg:fixed lg:inset-y-0 lg:right-0 bg-[#0F172A] text-white z-30">
         <div className="p-6 border-b border-white/10">
@@ -473,7 +473,7 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
       {drawerOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
           <div className="w-80 max-w-[85vw] bg-[#0F172A] text-white h-full flex flex-col shadow-2xl animate-slide-up">
-            <div className="p-5 border-b border-white/10 flex items-center justify-between">
+            <div className="px-5 pb-5 safe-drawer-top border-b border-white/10 flex items-center justify-between">
               <BrandMark size="sm" inverted />
               <button
                 type="button"
@@ -497,7 +497,7 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
               </div>
             </div>
 
-            <nav className="flex-1 p-4 space-y-2 overflow-y-auto">
+            <nav className="flex-1 p-4 space-y-2 overflow-y-auto overscroll-contain">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -546,9 +546,9 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pr-72 flex flex-col min-h-screen">
+      <div className="flex-1 lg:pr-72 flex flex-col min-h-screen app-dvh">
         {/* Sticky Top Header */}
-        <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200/80 px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-3">
+        <header className="sticky top-0 z-20 bg-white/95 backdrop-blur-md border-b border-slate-200/80 safe-header sm:px-6 lg:px-8 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -592,7 +592,7 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
           </div>
         </header>
 
-        <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10 space-y-6">
+        <main className="flex-1 w-full max-w-5xl mx-auto px-safe sm:px-6 lg:px-8 py-6 safe-main-bottom space-y-6">
           {/* Quick Collector Summary Row (only own metrics) */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="bg-white rounded-2xl p-4 shadow-sm border border-slate-200/70">
@@ -1503,7 +1503,7 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
         </main>
 
         {/* Mobile Bottom Thumb Navigation Bar (compact height <= 68px) */}
-        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 pb-safe">
+        <nav className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 safe-bottom-nav">
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;

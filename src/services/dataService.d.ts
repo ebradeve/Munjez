@@ -6,6 +6,7 @@ import type {
   AuditLog,
   CollectionEntry,
   CollectionMode,
+  ExternalExpense,
   FieldReport,
   Handover,
   PendingQueueItem,
@@ -114,6 +115,30 @@ export function toggleAccountActive(
 ): Promise<void>;
 
 export function deleteAccountById(accountId: string): Promise<void>;
+
+export function deleteAccountWithAudit(input: {
+  targetAccount: Account;
+  actor: Account;
+  reason?: string;
+}): Promise<AuditLog>;
+
+export function deleteCollectionWithAudit(input: {
+  entry: CollectionEntry;
+  actor: Account;
+  reason?: string;
+}): Promise<AuditLog>;
+
+export function deleteHandoverWithAudit(input: {
+  handover: Handover;
+  actor: Account;
+  reason?: string;
+}): Promise<AuditLog>;
+
+export function deleteExternalExpenseWithAudit(input: {
+  expense: ExternalExpense;
+  actor: Account;
+  reason?: string;
+}): Promise<AuditLog>;
 
 export function markNotificationRead(notificationId: string): Promise<void>;
 export function markAllNotificationsRead(unreadIds: string[]): Promise<void>;

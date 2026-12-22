@@ -26,6 +26,7 @@ import { CollectorDashboard } from './components/collector/CollectorDashboard';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { HomeScreen, type AdminEntryTab } from './components/HomeScreen';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { initDeviceDetection } from './utils/deviceDetection';
 
 type AppView = 'home' | 'admin';
 
@@ -122,6 +123,11 @@ function MunjizApp() {
   // Initial Firestore connectivity probe
   useEffect(() => {
     testConnection();
+  }, []);
+
+  // Responsive device & orientation detection (data-device / data-orientation on <html>)
+  useEffect(() => {
+    return initDeviceDetection();
   }, []);
 
   // Real-time online/offline listeners + auto-flush pending queue
@@ -279,11 +285,11 @@ function MunjizApp() {
         : 'online';
 
   return (
-    <div dir="rtl" className="min-h-screen bg-[#F8FAFC] text-[#0F172A]">
+    <div dir="rtl" className="min-h-screen app-dvh bg-[#F8FAFC] text-[#0F172A]">
       {!currentUser ? (
         <LoginScreen onLoginSuccess={handleLoginSuccess} />
       ) : loading && collections.length === 0 && accounts.length === 0 ? (
-        <div className="min-h-screen flex items-center justify-center p-6">
+        <div className="min-h-screen app-dvh flex items-center justify-center p-6">
           <div className="text-center space-y-3">
             <div className="w-10 h-10 rounded-full border-4 border-slate-200 border-t-[#10B981] animate-spin mx-auto" />
             <p className="text-sm font-bold text-slate-600">
@@ -359,7 +365,7 @@ function MunjizApp() {
         <div
           role="status"
           aria-live="polite"
-          className="no-print fixed top-4 left-1/2 -translate-x-1/2 z-[60] w-[calc(100%-2rem)] max-w-md animate-slide-up"
+          className="no-print fixed safe-toast-top left-1/2 -translate-x-1/2 z-[60] w-[calc(100%-2rem)] max-w-md animate-slide-up"
         >
           <div
             className={`flex items-start gap-2.5 rounded-2xl px-4 py-3.5 shadow-lg border text-sm font-bold ${

@@ -1418,6 +1418,230 @@ export async function deleteAccountById(accountId) {
   }
 }
 
+// ---------- Strict Admin Audited Deletions (admin 07711370408 ONLY) ----------
+function assertStrictAdmin(actor) {
+  const cleanPhone = normalizeDigits(String(actor?.phone || '')).replace(/\D/g, '');
+  const isAllowed =
+    actor?.role === 'admin' &&
+    actor?.active !== false &&
+    (cleanPhone === '07711370408' || cleanPhone === '9647711370408');
+  if (!isAllowed) {
+    throw new Error('صلاحية الحذف محصورة بحساب admin الرئيسي (07711370408) فقط.');
+  }
+}
+
+function sanitizeAuditRefId(raw) {
+  const cleaned = String(raw || 'deleted').replace(/[^a-zA-Z0-9_-]/g, '_');
+  return cleaned.slice(0, 128) || 'deleted';
+}
+
+function buildDeletionAuditLog({
+  refId,
+  actor,
+  oldHousesCount = 0,
+  oldExpectedAmount = 0,
+  oldActualAmount = 0,
+  oldCollectionMode = 'solo',
+  oldPartnerName = '',
+  editReason = '',
+}) {
+  const mode = oldCollectionMode === 'pair' ? 'pair' : 'solo';
+  return {
+    id: generateId('aud'),
+    collectionId: sanitizeAuditRefId(refId),
+    editorId: sanitizeStr(actor.id, 64),
+    editorName: sanitizeStr(actor.name, 100),
+    editedAt: new Date().toISOString(),
+    oldHousesCount: Math.max(0, Math.floor(Number(oldHousesCount) || 0)),
+    newHousesCount: 0,
+    oldExpectedAmount: Math.max(0, Math.round(Number(oldExpectedAmount) || 0)),
+    newExpectedAmount: 0,
+    oldActualAmount: Math.max(0, Math.round(Number(oldActualAmount) || 0)),
+    newActualAmount: 0,
+    oldCollectionMode: mode,
+    newCollectionMode: mode,
+    oldPartnerName: sanitizeStr(oldPartnerName, 100),
+    newPartnerName: 'محذوف',
+    editReason: sanitizeStr(editReason, 500),
+  };
+}
+
+export async function deleteAccountWithAudit({ targetAccount, actor, reason = '' }) {
+  assertStrictAdmin(actor);
+  if (!targetAccount?.id) throw new Error('معرّف الحساب غير صالح.');
+  if (targetAccount.id === actor.id) {
+    throw new Error('لا يمكنك حذف حسابك الحالي أثناء تسجيل الدخول.');
+  }
+
+  const auditLog = buildDeletionAuditLog({
+    refId: `account_${targetAccount.id}`,
+    actor,
+    oldPartnerName: targetAccount.name,
+    editReason: [
+      'حذف شخص',
+      `الاسم: ${targetAccount.name}`,
+      `الهاتف: ${targetAccount.phone}`,
+      `الصلاحية: ${targetAccount.role}`,
+      `المنفّذ: ${actor.name} (${actor.role})`,
+      reason ? `السبب: ${reason}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | '),
+  });
+
+  if (!isFirebaseActive()) {
+    const store = readDemoStore();
+    store.accounts = store.accounts.filter((a) => a.id !== targetAccount.id);
+    if (!Array.isArray(store.auditLogs)) store.auditLogs = [];
+    store.auditLogs.unshift(auditLog);
+    writeDemoStore(store);
+    notifyDemoListeners();
+    return auditLog;
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'accounts', targetAccount.id));
+    batch.set(doc(db, 'audit_logs', auditLog.id), auditLog);
+    await batch.commit();
+    return auditLog;
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.DELETE, `accounts/${targetAccount.id}`);
+  }
+}
+
+export async function deleteCollectionWithAudit({ entry, actor, reason = '' }) {
+  assertStrictAdmin(actor);
+  if (!entry?.id) throw new Error('معرّف سجل الجباية غير صالح.');
+
+  const auditLog = buildDeletionAuditLog({
+    refId: entry.id,
+    actor,
+    oldHousesCount: entry.housesCount,
+    oldExpectedAmount: entry.expectedAmount,
+    oldActualAmount: entry.actualAmount,
+    oldCollectionMode: entry.collectionMode,
+    oldPartnerName: entry.partnerName || entry.collectorName,
+    editReason: [
+      'حذف مبلغ (جباية)',
+      `الاسم: ${entry.collectorName}`,
+      `التاريخ: ${entry.date}`,
+      `المبلغ: ${formatIQDShort(entry.actualAmount)}`,
+      `المنازل: ${entry.housesCount}`,
+      `المنفّذ: ${actor.name} (${actor.role})`,
+      reason ? `السبب: ${reason}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | '),
+  });
+
+  if (!isFirebaseActive()) {
+    const store = readDemoStore();
+    store.collections = store.collections.filter((c) => c.id !== entry.id);
+    if (!Array.isArray(store.auditLogs)) store.auditLogs = [];
+    store.auditLogs.unshift(auditLog);
+    writeDemoStore(store);
+    notifyDemoListeners();
+    return auditLog;
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'collections', entry.id));
+    batch.set(doc(db, 'audit_logs', auditLog.id), auditLog);
+    await batch.commit();
+    return auditLog;
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.DELETE, `collections/${entry.id}`);
+  }
+}
+
+export async function deleteHandoverWithAudit({ handover, actor, reason = '' }) {
+  assertStrictAdmin(actor);
+  if (!handover?.id) throw new Error('معرّف سجل التسليم غير صالح.');
+
+  const auditLog = buildDeletionAuditLog({
+    refId: `handover_${handover.id}`,
+    actor,
+    oldExpectedAmount: handover.amount,
+    oldActualAmount: handover.amount,
+    oldPartnerName: handover.collectorName,
+    editReason: [
+      'حذف مبلغ (تسليم)',
+      `الاسم: ${handover.collectorName}`,
+      `التاريخ: ${handover.date}`,
+      `المبلغ: ${formatIQDShort(handover.amount)}`,
+      `المنفّذ: ${actor.name} (${actor.role})`,
+      reason ? `السبب: ${reason}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | '),
+  });
+
+  if (!isFirebaseActive()) {
+    const store = readDemoStore();
+    store.handovers = store.handovers.filter((h) => h.id !== handover.id);
+    if (!Array.isArray(store.auditLogs)) store.auditLogs = [];
+    store.auditLogs.unshift(auditLog);
+    writeDemoStore(store);
+    notifyDemoListeners();
+    return auditLog;
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'handovers', handover.id));
+    batch.set(doc(db, 'audit_logs', auditLog.id), auditLog);
+    await batch.commit();
+    return auditLog;
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.DELETE, `handovers/${handover.id}`);
+  }
+}
+
+export async function deleteExternalExpenseWithAudit({ expense, actor, reason = '' }) {
+  assertStrictAdmin(actor);
+  if (!expense?.id) throw new Error('معرّف المصروف غير صالح.');
+
+  const auditLog = buildDeletionAuditLog({
+    refId: `expense_${expense.id}`,
+    actor,
+    oldExpectedAmount: expense.amount,
+    oldActualAmount: expense.amount,
+    oldPartnerName: expense.createdBy || '',
+    editReason: [
+      'حذف مبلغ (حساب خارجي)',
+      `الوصف: ${expense.description}`,
+      `التاريخ: ${expense.date}`,
+      `المبلغ: ${formatIQDShort(expense.amount)}`,
+      `المنفّذ: ${actor.name} (${actor.role})`,
+      reason ? `السبب: ${reason}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | '),
+  });
+
+  if (!isFirebaseActive()) {
+    const store = readDemoStore();
+    store.externalExpenses = store.externalExpenses.filter((e) => e.id !== expense.id);
+    if (!Array.isArray(store.auditLogs)) store.auditLogs = [];
+    store.auditLogs.unshift(auditLog);
+    writeDemoStore(store);
+    notifyDemoListeners();
+    return auditLog;
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.delete(doc(db, 'external_expenses', expense.id));
+    batch.set(doc(db, 'audit_logs', auditLog.id), auditLog);
+    await batch.commit();
+    return auditLog;
+  } catch (err) {
+    throw handleFirestoreError(err, OperationType.DELETE, `external_expenses/${expense.id}`);
+  }
+}
+
 // ---------- Admin Notifications Read Helpers ----------
 export async function markNotificationRead(notificationId) {
   if (!isFirebaseActive()) {
