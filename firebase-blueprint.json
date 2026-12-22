@@ -216,37 +216,6 @@
         "seededAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["seeded", "seededAt"]
-    },
-    "TrashItem": {
-      "title": "TrashItem",
-      "description": "Soft-deleted person or financial transaction held in the admin-only Trash Bin pending restore or permanent deletion.",
-      "type": "object",
-      "properties": {
-        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "kind": { "type": "string", "enum": ["person", "transaction"] },
-        "entityType": { "type": "string", "enum": ["account", "collection", "handover", "expense"] },
-        "originalId": { "type": "string", "maxLength": 128 },
-        "displayName": { "type": "string", "maxLength": 120 },
-        "amount": { "type": "number" },
-        "date": { "type": "string", "maxLength": 20 },
-        "subtitle": { "type": "string", "maxLength": 300 },
-        "deletedAt": { "type": "string", "maxLength": 64 },
-        "deletedBy": { "type": "string", "maxLength": 100 },
-        "deletedById": { "type": "string", "maxLength": 64 },
-        "deleteReason": { "type": "string", "maxLength": 500 },
-        "originalData": { "type": "object" }
-      },
-      "required": [
-        "id",
-        "kind",
-        "entityType",
-        "originalId",
-        "displayName",
-        "deletedAt",
-        "deletedBy",
-        "deletedById",
-        "originalData"
-      ]
     }
   },
   "firestore": {
@@ -285,10 +254,6 @@
     "/meta/{docId}": {
       "schema": { "$ref": "#/entities/AppMeta" },
       "description": "One-time seeding flag document."
-    },
-    "/trash_items/{trashId}": {
-      "schema": { "$ref": "#/entities/TrashItem" },
-      "description": "Admin-only Trash Bin storing soft-deleted persons and financial records."
     }
   }
 }

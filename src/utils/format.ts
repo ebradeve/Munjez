@@ -63,6 +63,7 @@ export function formatTimeArabic(isoStr: string): string {
 
 export function isDateInPeriod(dateStr: string, period: PeriodFilter): boolean {
   if (period === 'all') return true;
+  if (!dateStr || typeof dateStr !== 'string') return false;
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 

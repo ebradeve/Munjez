@@ -1179,6 +1179,54 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     )}
                   </section>
                 </div>
+
+                {/* Latest Collection Entry ("آخر إدخال") */}
+                <section className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200/70">
+                  <div className="flex items-center justify-between mb-3 pb-3 border-b border-slate-100">
+                    <h2 className="text-base font-extrabold text-[#0F172A]">
+                      آخر إدخال جباية
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => selectTab('collections')}
+                      className="text-xs font-bold text-[#059669] hover:underline"
+                    >
+                      عرض السجل الكامل ({filteredCollections.length})
+                    </button>
+                  </div>
+                  {filteredCollections.length === 0 ? (
+                    <p className="text-sm font-semibold text-slate-500 py-4 text-center">
+                      لا توجد إدخالات جباية ضمن هذه الفترة.
+                    </p>
+                  ) : (
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="space-y-1 min-w-0">
+                        <p className="text-sm font-extrabold text-[#0F172A]">
+                          {filteredCollections[0].collectorName}
+                          <span className="text-slate-300 mx-1.5">·</span>
+                          <span className="text-[#10B981] tabular-nums">
+                            {formatIQD(filteredCollections[0].actualAmount)}
+                          </span>
+                        </p>
+                        <p className="text-xs font-semibold text-slate-600 tabular-nums">
+                          {filteredCollections[0].housesCount} منزل ·{' '}
+                          {filteredCollections[0].collectionMode === 'pair'
+                            ? `مع ${filteredCollections[0].partnerName}`
+                            : 'لوحده'}
+                          {filteredCollections[0].shortageAmount > 0 && (
+                            <span className="text-[#DC2626] font-extrabold mr-2">
+                              (نقص {formatIQD(filteredCollections[0].shortageAmount)})
+                            </span>
+                          )}
+                        </p>
+                      </div>
+                      <p className="text-xs font-semibold text-slate-500 tabular-nums shrink-0">
+                        {formatDateArabic(filteredCollections[0].date)} ·{' '}
+                        {formatDateTimeArabic(filteredCollections[0].createdAt)}
+                      </p>
+                    </div>
+                  )}
+                </section>
               </>
             )}
 

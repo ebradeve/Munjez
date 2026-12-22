@@ -992,6 +992,36 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
                     فتح صفحة تسليم مبلغ
                   </button>
                 </div>
+
+                {myCollections.length > 0 && (
+                  <div className="bg-white rounded-3xl p-5 shadow-sm border border-slate-200/70 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-extrabold text-[#0F172A]">
+                        آخر إدخال لك
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => selectTab('history')}
+                        className="text-xs font-bold text-[#059669] hover:underline"
+                      >
+                        عرض الكل
+                      </button>
+                    </div>
+                    <p className="text-lg font-extrabold text-[#0F172A] tabular-nums">
+                      {formatIQD(myCollections[0].actualAmount)}
+                    </p>
+                    <p className="text-xs font-semibold text-slate-600 tabular-nums">
+                      {myCollections[0].housesCount} منزل ·{' '}
+                      {myCollections[0].collectionMode === 'pair'
+                        ? `مع ${myCollections[0].partnerName}`
+                        : 'لوحده'}
+                    </p>
+                    <p className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                      {formatDateArabic(myCollections[0].date)} ·{' '}
+                      {formatDateTimeArabic(myCollections[0].createdAt)}
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
           )}

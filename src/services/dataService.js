@@ -37,6 +37,7 @@ const STORAGE_KEYS = {
   pendingQueue: 'munjiz_pending_queue_v1',
   sessionUser: 'munjiz_session_user_v1',
   legacyCleaned: 'munjiz_legacy_seed_cleaned_v1',
+  activeProject: 'munjiz_active_project_v1',
 };
 
 // Exact IDs of legacy Turn 1 sample/demo records so they never appear in UI even if left in Firestore
@@ -76,6 +77,41 @@ function normalizeTimestampISO(value) {
 
 function isSoftDeletedDoc(docItem) {
   return Boolean(docItem && (docItem.isDeleted === true || docItem.deletedAt));
+}
+
+function normalizeDoc(snapDoc) {
+  const data = snapDoc.data() || {};
+  const normalized = { ...data, id: data.id || snapDoc.id };
+  ['createdAt', 'updatedAt', 'submittedAt', 'editedAt', 'deletedAt', 'lastEditedAt', 'confirmedAt'].forEach(
+    (key) => {
+      if (normalized[key] && typeof normalized[key] === 'object') {
+        const iso = normalizeTimestampISO(normalized[key]);
+        if (iso) normalized[key] = iso;
+      }
+    }
+  );
+  if (normalized.date && typeof normalized.date === 'object') {
+    const iso = normalizeTimestampISO(normalized.date);
+    if (iso) normalized.date = iso.slice(0, 10);
+  }
+  return normalized;
+}
+
+function getSortableMs(item, preferredFields = ['createdAt', 'updatedAt', 'submittedAt', 'editedAt', 'date']) {
+  if (!item) return 0;
+  for (const field of preferredFields) {
+    const raw = item[field];
+    if (!raw) continue;
+    const iso = normalizeTimestampISO(raw);
+    if (!iso) continue;
+    const parsed = Date.parse(iso);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return 0;
+}
+
+function sortByNewest(list, preferredFields) {
+  return [...list].sort((a, b) => getSortableMs(b, preferredFields) - getSortableMs(a, preferredFields));
 }
 
 function buildTrashItemsFromDocs({ accounts, collections, handovers, externalExpenses }) {
@@ -204,6 +240,22 @@ function resolveFirebaseConfig() {
 }
 
 const resolvedConfig = resolveFirebaseConfig();
+
+// Purge stale local caches once when switching Firebase projects (e.g., to munjez-e8163)
+try {
+  if (typeof window !== 'undefined' && window.localStorage && resolvedConfig?.projectId) {
+    const prevProject = window.localStorage.getItem(STORAGE_KEYS.activeProject);
+    if (prevProject !== resolvedConfig.projectId) {
+      window.localStorage.removeItem(STORAGE_KEYS.demoData);
+      window.localStorage.removeItem(STORAGE_KEYS.legacyCleaned);
+      window.localStorage.removeItem('munjiz_demo_data_v1');
+      window.localStorage.setItem(STORAGE_KEYS.activeProject, resolvedConfig.projectId);
+    }
+  }
+} catch {
+  // ignore
+}
+
 let app = null;
 let db = null;
 let auth = null;
@@ -455,9 +507,10 @@ export async function ensureSeeded() {
   return seedingPromise;
 }
 
-// One-time best-effort cleanup of deletable legacy Turn 1 sample docs in Firestore
+// One-time best-effort cleanup of deletable legacy Turn 1 sample docs (only for legacy project)
 async function cleanupLegacySeedDocsOnce() {
   if (!isFirebaseActive() || !navigator.onLine) return;
+  if (resolvedConfig?.projectId === 'munjez-e8163') return;
   try {
     if (localStorage.getItem(STORAGE_KEYS.legacyCleaned) === '1') return;
     localStorage.setItem(STORAGE_KEYS.legacyCleaned, '1');
@@ -504,10 +557,9 @@ export async function loginWithPhonePin(phoneInput, secretInput) {
 
   if (isFirebaseActive() && navigator.onLine) {
     try {
-      const q = query(collection(db, 'accounts'), where('active', 'in', [true, false]), limit(100));
-      const snap = await getDocs(q);
+      const snap = await getDocs(collection(db, 'accounts'));
       if (!snap.empty) {
-        accountsList = snap.docs.map((d) => d.data());
+        accountsList = snap.docs.map((d) => normalizeDoc(d));
       } else {
         await ensureSeeded().catch(() => {});
       }
@@ -645,21 +697,18 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
     });
 
     const accounts = allAccounts.filter((a) => !isSoftDeletedDoc(a));
-    const collections = allCollections
-      .filter((c) => !isSoftDeletedDoc(c))
-      .sort((a, b) =>
-        String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
-      );
-    const handovers = allHandovers
-      .filter((h) => !isSoftDeletedDoc(h))
-      .sort((a, b) =>
-        String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''))
-      );
-    const reports = Array.from(repMap.values()).sort((a, b) =>
-      String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
+    const collections = sortByNewest(
+      allCollections.filter((c) => !isSoftDeletedDoc(c)),
+      ['createdAt', 'updatedAt', 'date']
     );
-    const externalExpenses = allExternalExpenses.filter(
-      (e) => !isSoftDeletedDoc(e)
+    const handovers = sortByNewest(
+      allHandovers.filter((h) => !isSoftDeletedDoc(h)),
+      ['submittedAt', 'createdAt', 'date']
+    );
+    const reports = sortByNewest(Array.from(repMap.values()), ['createdAt', 'date']);
+    const externalExpenses = sortByNewest(
+      allExternalExpenses.filter((e) => !isSoftDeletedDoc(e)),
+      ['createdAt', 'updatedAt', 'date']
     );
 
     onUpdate({
@@ -710,13 +759,13 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
   // Attempt one-time cleanup of deletable legacy Turn 1 sample docs
   cleanupLegacySeedDocsOnce().catch(() => {});
 
-  // Bounded live listeners matched to Firestore rule invariants (sorted client-side to avoid composite indexes)
+  // Real-time listeners without restrictive where/limit filters so no newly added or legacy doc is ever dropped
   unsubscribers.push(
     onSnapshot(
-      query(collection(db, 'accounts'), where('active', 'in', [true, false]), limit(100)),
+      collection(db, 'accounts'),
       (snap) => {
         const cleanAccounts = snap.docs
-          .map((d) => d.data())
+          .map((d) => normalizeDoc(d))
           .filter((a) => !isLegacySeedAccount(a));
         state.accounts = cleanAccounts;
         emit();
@@ -727,10 +776,10 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
 
   unsubscribers.push(
     onSnapshot(
-      query(collection(db, 'collections'), where('housesCount', '>=', 0), limit(200)),
+      collection(db, 'collections'),
       (snap) => {
         state.collections = snap.docs
-          .map((d) => d.data())
+          .map((d) => normalizeDoc(d))
           .filter((x) => !isLegacySeedDoc(x));
         state.loading = false;
         emit();
@@ -741,12 +790,12 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
 
   unsubscribers.push(
     onSnapshot(
-      query(collection(db, 'audit_logs'), where('newHousesCount', '>=', 0), limit(250)),
+      collection(db, 'audit_logs'),
       (snap) => {
-        state.auditLogs = snap.docs
-          .map((d) => d.data())
-          .filter((x) => !isLegacySeedDoc(x))
-          .sort((a, b) => String(b.editedAt || '').localeCompare(String(a.editedAt || '')));
+        state.auditLogs = sortByNewest(
+          snap.docs.map((d) => normalizeDoc(d)).filter((x) => !isLegacySeedDoc(x)),
+          ['editedAt', 'createdAt']
+        );
         emit();
       },
       (err) => handleFallbackOrError(err, 'audit_logs')
@@ -755,10 +804,10 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
 
   unsubscribers.push(
     onSnapshot(
-      query(collection(db, 'handovers'), where('amount', '>', 0), limit(200)),
+      collection(db, 'handovers'),
       (snap) => {
         state.handovers = snap.docs
-          .map((d) => d.data())
+          .map((d) => normalizeDoc(d))
           .filter((x) => !isLegacySeedDoc(x));
         emit();
       },
@@ -768,10 +817,10 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
 
   unsubscribers.push(
     onSnapshot(
-      query(collection(db, 'reports'), where('isRead', 'in', [true, false]), limit(150)),
+      collection(db, 'reports'),
       (snap) => {
         state.reports = snap.docs
-          .map((d) => d.data())
+          .map((d) => normalizeDoc(d))
           .filter((x) => !isLegacySeedDoc(x));
         emit();
       },
@@ -781,12 +830,12 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
 
   unsubscribers.push(
     onSnapshot(
-      query(collection(db, 'external_expenses'), where('amount', '>', 0), limit(150)),
+      collection(db, 'external_expenses'),
       (snap) => {
-        state.externalExpenses = snap.docs
-          .map((d) => d.data())
-          .filter((x) => !isLegacySeedDoc(x))
-          .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        state.externalExpenses = sortByNewest(
+          snap.docs.map((d) => normalizeDoc(d)).filter((x) => !isLegacySeedDoc(x)),
+          ['createdAt', 'updatedAt', 'date']
+        );
         emit();
       },
       (err) => handleFallbackOrError(err, 'external_expenses')
@@ -795,12 +844,12 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
 
   unsubscribers.push(
     onSnapshot(
-      query(collection(db, 'notifications'), where('isRead', 'in', [true, false]), limit(100)),
+      collection(db, 'notifications'),
       (snap) => {
-        state.notifications = snap.docs
-          .map((d) => d.data())
-          .filter((x) => !isLegacySeedDoc(x))
-          .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        state.notifications = sortByNewest(
+          snap.docs.map((d) => normalizeDoc(d)).filter((x) => !isLegacySeedDoc(x)),
+          ['createdAt']
+        );
         emit();
       },
       (err) => handleFallbackOrError(err, 'notifications')
@@ -809,12 +858,12 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
 
   unsubscribers.push(
     onSnapshot(
-      query(collection(db, 'alerts'), where('priority', 'in', ['normal', 'urgent']), limit(100)),
+      collection(db, 'alerts'),
       (snap) => {
-        state.alerts = snap.docs
-          .map((d) => d.data())
-          .filter((x) => !isLegacySeedDoc(x))
-          .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+        state.alerts = sortByNewest(
+          snap.docs.map((d) => normalizeDoc(d)).filter((x) => !isLegacySeedDoc(x)),
+          ['createdAt']
+        );
         emit();
       },
       (err) => handleFallbackOrError(err, 'alerts')
