@@ -6,12 +6,24 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function userDoc() {
-      return get(/databases/$(database)/documents/users/$(request.auth.uid));
+    function hasUsersDoc() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function hasAccountsDoc() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/accounts/$(request.auth.uid));
     }
 
     function hasUserDoc() {
-      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+      return hasUsersDoc() || hasAccountsDoc();
+    }
+
+    function userDoc() {
+      return hasUsersDoc()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid))
+        : get(/databases/$(database)/documents/accounts/$(request.auth.uid));
     }
 
     function userRole() {
@@ -29,7 +41,11 @@ service cloud.firestore {
     function isAccountAdminOnly() {
       return isActiveUser()
         && userRole() == 'admin'
-        && (userPhone() == '07711370408' || userPhone() == '+9647711370408');
+        && (
+          userPhone() == '07711370408'
+          || userPhone() == '+9647711370408'
+          || userPhone() == '9647711370408'
+        );
     }
 
     function isFinanceViewer() {
@@ -65,6 +81,12 @@ service cloud.firestore {
         );
     }
 
+    // سلة الحذف — محصورة بحساب admin الرئيسي (07711370408) فقط
+    match /trash_items/{trashId} {
+      allow read, create, update, delete: if isAccountAdminOnly();
+    }
+
+    // الأشخاص والحسابات (users)
     match /users/{userId} {
       allow read: if isAccountAdminOnly() || (isSignedIn() && request.auth.uid == userId);
 
@@ -91,23 +113,37 @@ service cloud.firestore {
       allow delete: if isAccountAdminOnly();
     }
 
+    // الأشخاص والحسابات (accounts — المجموعة الفعلية المستخدمة في التطبيق)
+    match /accounts/{accountId} {
+      allow read: if isAccountAdminOnly()
+        || isFinanceViewer()
+        || (isSignedIn() && request.auth.uid == accountId);
+
+      allow create: if isAccountAdminOnly()
+        && request.resource.data.active is bool
+        && request.resource.data.name is string && request.resource.data.name.size() > 0
+        && request.resource.data.phone is string && request.resource.data.phone.size() >= 10
+        && validCredentialFields(request.resource.data);
+
+      allow update: if isAccountAdminOnly()
+        && validCredentialFields(request.resource.data);
+
+      allow delete: if isAccountAdminOnly();
+    }
+
+    // الجبايات والمبالغ النشطة
     match /collections/{docId} {
       allow read: if isFinanceViewer() || (isCollector() && isOwnerOf(resource.data));
-      allow create: if isCollector()
+      allow create: if isFinanceViewer() || (
+        isCollector()
         && request.resource.data.collectorId == request.auth.uid
         && request.resource.data.housesCount is number && request.resource.data.housesCount >= 0
-        && request.resource.data.receivedAmount is number && request.resource.data.receivedAmount >= 0
-        && request.resource.data.mode in ['solo', 'pair']
         && (
-          !(request.resource.data.freeStickersCount is number)
-          || request.resource.data.freeStickersCount == 0
-          || (
-            request.resource.data.freeStickersCount > 0
-            && request.resource.data.freeStickersReason is string
-            && request.resource.data.freeStickersReason.size() > 0
-          )
-        );
-      allow update: if isFinanceViewer() || (
+          (request.resource.data.receivedAmount is number && request.resource.data.receivedAmount >= 0)
+          || (request.resource.data.actualAmount is number && request.resource.data.actualAmount >= 0)
+        )
+      );
+      allow update: if isAccountAdminOnly() || isFinanceViewer() || (
         isCollector()
         && isOwnerOf(resource.data)
         && request.resource.data.collectorId == resource.data.collectorId
@@ -115,31 +151,22 @@ service cloud.firestore {
       allow delete: if isAccountAdminOnly();
     }
 
-    match /stickers_inventory/{inventoryId} {
-      allow read: if isFinanceViewer() || (isCollector() && resource.data.collectorId == request.auth.uid);
-      allow create, update, delete: if isFinanceViewer();
-    }
-
-    match /audit_logs/{logId} {
-      allow read: if isFinanceViewer() || (isCollector() && resource.data.collectorId == request.auth.uid);
-      allow create: if (isCollector() || isFinanceViewer()) && request.resource.data.actorId == request.auth.uid;
-      allow update, delete: if false;
-    }
-
+    // تسليم المبالغ
     match /handovers/{handoverId} {
       allow read: if isFinanceViewer() || (isCollector() && isOwnerOf(resource.data));
-      allow create: if isCollector()
+      allow create: if isFinanceViewer() || (
+        isCollector()
         && request.resource.data.collectorId == request.auth.uid
-        && request.resource.data.amount is number && request.resource.data.amount > 0;
-      allow update: if isFinanceViewer();
+        && request.resource.data.amount is number && request.resource.data.amount > 0
+      );
+      allow update: if isAccountAdminOnly() || isFinanceViewer();
       allow delete: if isAccountAdminOnly();
     }
 
-    match /reports/{reportId} {
-      allow read: if isFinanceViewer() || (isCollector() && isOwnerOf(resource.data));
-      allow create: if isCollector() && request.resource.data.collectorId == request.auth.uid;
-      allow update: if isFinanceViewer();
-      allow delete: if false;
+    // المصاريف والحسابات الخارجية
+    match /external_expenses/{expenseId} {
+      allow read, create, update: if isFinanceViewer();
+      allow delete: if isAccountAdminOnly();
     }
 
     match /external_accounts/{docId} {
@@ -147,16 +174,63 @@ service cloud.firestore {
       allow delete: if isAccountAdminOnly();
     }
 
+    // سجل المراجعة (audit_logs) — غير قابل للتعديل أو الحذف
+    match /audit_logs/{logId} {
+      allow read: if isFinanceViewer() || (isCollector() && resource.data.collectorId == request.auth.uid);
+      allow create: if isAccountAdminOnly()
+        || (
+          (isCollector() || isFinanceViewer())
+          && (
+            request.resource.data.actorId == request.auth.uid
+            || request.resource.data.editorId == request.auth.uid
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    // عهدة الملصقات المجانية
+    match /stickers_inventory/{inventoryId} {
+      allow read: if isFinanceViewer() || (isCollector() && resource.data.collectorId == request.auth.uid);
+      allow create, update, delete: if isFinanceViewer();
+    }
+
+    // البلاغات الميدانية
+    match /reports/{reportId} {
+      allow read: if isFinanceViewer() || (isCollector() && isOwnerOf(resource.data));
+      allow create: if isCollector() && request.resource.data.collectorId == request.auth.uid;
+      allow update: if isFinanceViewer();
+      allow delete: if false;
+    }
+
+    // سجلات الدخول
     match /login_logs/{logId} {
       allow read: if isAccountAdminOnly();
       allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
       allow update, delete: if false;
     }
 
+    // الإشعارات
     match /notifications/{notifId} {
       allow read, update: if isFinanceViewer();
       allow create: if isSignedIn() && isActiveUser();
       allow delete: if false;
+    }
+
+    // التنبيهات (alerts & broadcast_alerts)
+    match /alerts/{alertId} {
+      allow create, delete: if isFinanceViewer();
+      allow read: if isFinanceViewer() || (
+        isCollector()
+        && (
+          resource.data.targetType == 'all'
+          || resource.data.targetCollectorId == request.auth.uid
+        )
+      );
+      allow update: if isFinanceViewer() || (
+        isCollector()
+        && request.resource.data.diff(resource.data).affectedKeys()
+             .hasOnly(['readByIds', 'readReceipts'])
+      );
     }
 
     match /broadcast_alerts/{alertId} {
@@ -171,8 +245,11 @@ service cloud.firestore {
       );
     }
 
-    match /trash_items/{trashId} {
-      allow read, create, update, delete: if isAccountAdminOnly();
+    // بيانات النظام الوصفية (meta)
+    match /meta/{docId} {
+      allow read: if isSignedIn();
+      allow create, update: if isAccountAdminOnly();
+      allow delete: if false;
     }
 
     match /{document=**} {

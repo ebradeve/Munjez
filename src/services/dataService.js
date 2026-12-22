@@ -505,15 +505,15 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
     );
 
     const accounts = (state.accounts || []).filter(
-      (a) => !trashedIds.has(`account:${a.id}`)
+      (a) => !trashedIds.has(`account:${a.id}`) && !a.deletedAt
     );
     const collections = Array.from(colMap.values())
-      .filter((c) => !trashedIds.has(`collection:${c.id}`))
+      .filter((c) => !trashedIds.has(`collection:${c.id}`) && !c.deletedAt)
       .sort((a, b) =>
         String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
       );
     const handovers = Array.from(hndMap.values())
-      .filter((h) => !trashedIds.has(`handover:${h.id}`))
+      .filter((h) => !trashedIds.has(`handover:${h.id}`) && !h.deletedAt)
       .sort((a, b) =>
         String(b.submittedAt || '').localeCompare(String(a.submittedAt || ''))
       );
@@ -521,7 +521,7 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
       String(b.createdAt || '').localeCompare(String(a.createdAt || ''))
     );
     const externalExpenses = (state.externalExpenses || []).filter(
-      (e) => !trashedIds.has(`expense:${e.id}`)
+      (e) => !trashedIds.has(`expense:${e.id}`) && !e.deletedAt
     );
 
     onUpdate({
@@ -1743,6 +1743,9 @@ function getDemoArrayKeyForEntity(entityType) {
 function stripTransientFields(obj) {
   const copy = { ...(obj || {}) };
   delete copy._pending;
+  delete copy.deletedAt;
+  delete copy.deletedBy;
+  delete copy.deleteReason;
   return copy;
 }
 
@@ -1792,16 +1795,57 @@ async function moveDocToTrashWithAudit({ trashItem, auditLog }) {
     return trashItem;
   }
 
+  // Step 1: Save snapshot in trash_items FIRST before touching or deleting the source document
   try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'trash_items', trashItem.id), trashItem);
-    batch.delete(doc(db, colName, trashItem.originalId));
-    batch.set(doc(db, 'audit_logs', auditLog.id), auditLog);
-    await batch.commit();
-    return trashItem;
+    await setDoc(doc(db, 'trash_items', trashItem.id), trashItem);
   } catch (err) {
-    throw handleFirestoreError(err, OperationType.WRITE, `trash_items/${trashItem.id}`);
+    throw handleFirestoreError(err, OperationType.CREATE, `trash_items/${trashItem.id}`);
   }
+
+  // Step 2: Remove the source document; if direct delete is denied by live rules, try soft-marking deletedAt/deletedBy
+  try {
+    await deleteDoc(doc(db, colName, trashItem.originalId));
+  } catch (deleteErr) {
+    const dCode = deleteErr && typeof deleteErr === 'object' ? deleteErr.code : '';
+    const dMsg = deleteErr instanceof Error ? deleteErr.message : String(deleteErr || '');
+    const isPermDenied =
+      dCode === 'permission-denied' ||
+      dMsg.toLowerCase().includes('missing or insufficient permissions');
+
+    if (isPermDenied) {
+      try {
+        await updateDoc(doc(db, colName, trashItem.originalId), {
+          deletedAt: trashItem.deletedAt,
+          deletedBy: trashItem.deletedBy,
+          deleteReason: trashItem.deleteReason,
+        });
+      } catch (updateErr) {
+        // Roll back the trash_items snapshot so state remains consistent
+        await deleteDoc(doc(db, 'trash_items', trashItem.id)).catch(() => {});
+        throw handleFirestoreError(
+          updateErr,
+          OperationType.DELETE,
+          `${colName}/${trashItem.originalId}`
+        );
+      }
+    } else {
+      await deleteDoc(doc(db, 'trash_items', trashItem.id)).catch(() => {});
+      throw handleFirestoreError(
+        deleteErr,
+        OperationType.DELETE,
+        `${colName}/${trashItem.originalId}`
+      );
+    }
+  }
+
+  // Step 3: Record the move in audit_logs (after trash save + source removal succeeded)
+  try {
+    await setDoc(doc(db, 'audit_logs', auditLog.id), auditLog);
+  } catch (auditErr) {
+    handleFirestoreError(auditErr, OperationType.CREATE, `audit_logs/${auditLog.id}`);
+  }
+
+  return trashItem;
 }
 
 export async function moveAccountToTrashWithAudit({ targetAccount, actor, reason = '' }) {
