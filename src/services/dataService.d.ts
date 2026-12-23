@@ -273,3 +273,8 @@ export function factoryResetApp(input: {
   actor: Account;
   onProgress?: (p: ProgressUpdate) => void;
 }): Promise<void>;
+
+export function clearAllFinancialOperationsAndNotifications(input: {
+  actor: Account;
+  onProgress?: (p: ProgressUpdate) => void;
+}): Promise<{ deletedCount: number }>;

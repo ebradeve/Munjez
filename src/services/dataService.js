@@ -1128,16 +1128,40 @@ export function subscribeToAppData({ onUpdate, onError, onModeChange }) {
     emit({ persist: false });
   };
 
+  const financialResetHandler = () => {
+    optimisticCollections.clear();
+    optimisticHandovers.clear();
+    optimisticReports.clear();
+    optimisticAuditLogs.clear();
+    state = {
+      ...state,
+      accounts: (state.accounts || []).filter((a) => !isSoftDeletedDoc(a)),
+      collections: [],
+      auditLogs: [],
+      handovers: [],
+      reports: [],
+      externalExpenses: [],
+      notifications: [],
+      alerts: [],
+      trashItems: [],
+      loading: false,
+      error: null,
+    };
+    emit({ persist: true });
+  };
+
   // Also refresh when pending queue flushes
   const queueHandler = () => emit({ persist: true });
   window.addEventListener('munjiz-queue-updated', queueHandler);
   window.addEventListener('munjiz-snapshot-reset', resetHandler);
+  window.addEventListener('munjiz-financial-reset', financialResetHandler);
 
   return () => {
     unsubscribers.forEach((u) => u());
     optimisticHandlers.delete(handleOptimistic);
     window.removeEventListener('munjiz-queue-updated', queueHandler);
     window.removeEventListener('munjiz-snapshot-reset', resetHandler);
+    window.removeEventListener('munjiz-financial-reset', financialResetHandler);
   };
 }
 
@@ -1647,28 +1671,35 @@ export async function flushPendingQueue() {
           item.payload.collectionMode === 'pair'
             ? `مع ${item.payload.partnerName}`
             : 'لوحده';
-        const n = buildNotification({
-          type: 'collection_add',
-          title: 'إدخال جباية جديد (متزامن)',
-          message: `سجّل ${item.payload.collectorName} مبلغ ${formatIQDShort(item.payload.actualAmount)} (${item.payload.housesCount} منزل · ${modeLabel}).`,
-          actorId: item.payload.collectorId,
-          actorName: item.payload.collectorName,
-          relatedId: item.payload.id,
-        });
+        const zoneLabel = item.payload.zoneName ? ` · ${item.payload.zoneName}` : '';
+        const n = {
+          ...buildNotification({
+            type: 'collection_add',
+            title: 'إدخال جباية جديد (متزامن)',
+            message: `سجّل ${item.payload.collectorName} مبلغ ${formatIQDShort(item.payload.actualAmount)} (${item.payload.housesCount} منزل · ${modeLabel}${zoneLabel}).`,
+            actorId: item.payload.collectorId,
+            actorName: item.payload.collectorName,
+            relatedId: item.payload.id,
+          }),
+          id: `ntf_sync_${item.id}`,
+        };
         const batch = writeBatch(db);
         batch.set(doc(db, 'collections', item.payload.id), item.payload);
         batch.set(doc(db, 'notifications', n.id), n);
         await batch.commit();
         flushedCount++;
       } else if (item.type === 'updateCollection') {
-        const n = buildNotification({
-          type: 'collection_edit',
-          title: 'تعديل إدخال جباية (متزامن)',
-          message: `عدّل ${item.payload.auditLog.editorName} المبلغ إلى ${formatIQDShort(item.payload.updatedEntry.actualAmount)}.`,
-          actorId: item.payload.auditLog.editorId,
-          actorName: item.payload.auditLog.editorName,
-          relatedId: item.payload.updatedEntry.id,
-        });
+        const n = {
+          ...buildNotification({
+            type: 'collection_edit',
+            title: 'تعديل إدخال جباية (متزامن)',
+            message: `عدّل ${item.payload.auditLog.editorName} المبلغ إلى ${formatIQDShort(item.payload.updatedEntry.actualAmount)}.`,
+            actorId: item.payload.auditLog.editorId,
+            actorName: item.payload.auditLog.editorName,
+            relatedId: item.payload.updatedEntry.id,
+          }),
+          id: `ntf_sync_${item.id}`,
+        };
         const batch = writeBatch(db);
         batch.set(
           doc(db, 'collections', item.payload.updatedEntry.id),
@@ -1679,28 +1710,34 @@ export async function flushPendingQueue() {
         await batch.commit();
         flushedCount++;
       } else if (item.type === 'addHandover') {
-        const n = buildNotification({
-          type: 'handover',
-          title: 'تسليم مبلغ جديد (متزامن)',
-          message: `سجّل ${item.payload.collectorName} تسليم مبلغ ${formatIQDShort(item.payload.amount)} — ${item.payload.note}`,
-          actorId: item.payload.collectorId,
-          actorName: item.payload.collectorName,
-          relatedId: item.payload.id,
-        });
+        const n = {
+          ...buildNotification({
+            type: 'handover',
+            title: 'تسليم مبلغ جديد (متزامن)',
+            message: `سجّل ${item.payload.collectorName} تسليم مبلغ ${formatIQDShort(item.payload.amount)} — ${item.payload.note}`,
+            actorId: item.payload.collectorId,
+            actorName: item.payload.collectorName,
+            relatedId: item.payload.id,
+          }),
+          id: `ntf_sync_${item.id}`,
+        };
         const batch = writeBatch(db);
         batch.set(doc(db, 'handovers', item.payload.id), item.payload);
         batch.set(doc(db, 'notifications', n.id), n);
         await batch.commit();
         flushedCount++;
       } else if (item.type === 'addReport') {
-        const n = buildNotification({
-          type: 'report',
-          title: 'بلاغ حالة ميدانية (متزامن)',
-          message: `${item.payload.collectorName}: ${String(item.payload.message || '').slice(0, 180)}`,
-          actorId: item.payload.collectorId,
-          actorName: item.payload.collectorName,
-          relatedId: item.payload.id,
-        });
+        const n = {
+          ...buildNotification({
+            type: 'report',
+            title: 'بلاغ حالة ميدانية (متزامن)',
+            message: `${item.payload.collectorName}: ${String(item.payload.message || '').slice(0, 180)}`,
+            actorId: item.payload.collectorId,
+            actorName: item.payload.collectorName,
+            relatedId: item.payload.id,
+          }),
+          id: `ntf_sync_${item.id}`,
+        };
         const batch = writeBatch(db);
         batch.set(doc(db, 'reports', item.payload.id), item.payload);
         batch.set(doc(db, 'notifications', n.id), n);
@@ -3316,5 +3353,147 @@ export async function factoryResetApp({ actor, onProgress }) {
     message: 'تمت إعادة ضبط المصنع بنجاح وعاد تطبيق مُنجز فارغاً وجاهزاً للعمل.',
   });
 }
+
+const FINANCIAL_RESET_COLLECTIONS = [
+  'collections',
+  'handovers',
+  'external_expenses',
+  'audit_logs',
+  'reports',
+  'notifications',
+  'alerts',
+];
+
+export async function clearAllFinancialOperationsAndNotifications({ actor, onProgress }) {
+  assertStrictAdmin(actor);
+
+  onProgress?.({
+    percent: 6,
+    message: 'جاري حفظ لقطة احتياطية تلقائية في السحابة قبل التصفير...',
+  });
+  try {
+    await createAutoSnapshot({
+      actor,
+      reason: 'لقطة تلقائية قبل حذف جميع العمليات السابقة وتصفير الحسابات المالية',
+      kind: 'pre_reset',
+    });
+  } catch {
+    // non-fatal if offline or snapshot size limit hit
+  }
+
+  let deletedTotal = 0;
+
+  if (isFirebaseActive()) {
+    const colLabels = {
+      collections: 'سجلات الجباية',
+      handovers: 'تسليمات المبالغ',
+      external_expenses: 'الحسابات الخارجية',
+      audit_logs: 'سجل المراجعة',
+      reports: 'البلاغات الميدانية',
+      notifications: 'الإشعارات',
+      alerts: 'التنبيهات',
+    };
+
+    for (let idx = 0; idx < FINANCIAL_RESET_COLLECTIONS.length; idx++) {
+      const colName = FINANCIAL_RESET_COLLECTIONS[idx];
+      const basePct = 12 + Math.round((idx / FINANCIAL_RESET_COLLECTIONS.length) * 65);
+      onProgress?.({
+        percent: basePct,
+        message: `جاري حذف ${colLabels[colName] || colName}...`,
+      });
+      try {
+        const snap = await getDocs(collection(db, colName));
+        if (!snap.empty) {
+          const refs = snap.docs.map((d) => d.ref);
+          const chunkSize = 350;
+          for (let i = 0; i < refs.length; i += chunkSize) {
+            const batch = writeBatch(db);
+            const slice = refs.slice(i, i + chunkSize);
+            slice.forEach((ref) => batch.delete(ref));
+            await batch.commit();
+            deletedTotal += slice.length;
+          }
+        }
+      } catch (err) {
+        throw handleFirestoreError(err, OperationType.DELETE, colName);
+      }
+    }
+
+    // Remove only soft-deleted accounts from Trash Bin while keeping all active accounts intact
+    onProgress?.({
+      percent: 82,
+      message: 'جاري تفريغ الأشخاص المحذوفين في السلة مع الإبقاء على الحسابات النشطة...',
+    });
+    try {
+      const accSnap = await getDocs(collection(db, 'accounts'));
+      const trashAccRefs = accSnap.docs
+        .filter((d) => isSoftDeletedDoc(d.data()))
+        .map((d) => d.ref);
+      if (trashAccRefs.length > 0) {
+        const chunkSize = 350;
+        for (let i = 0; i < trashAccRefs.length; i += chunkSize) {
+          const batch = writeBatch(db);
+          const slice = trashAccRefs.slice(i, i + chunkSize);
+          slice.forEach((ref) => batch.delete(ref));
+          await batch.commit();
+          deletedTotal += slice.length;
+        }
+      }
+    } catch {
+      // keep non-fatal so login accounts are never affected
+    }
+  } else {
+    onProgress?.({ percent: 55, message: 'جاري مسح جميع العمليات المالية محلياً...' });
+    const store = readDemoStore();
+    deletedTotal =
+      (store.collections || []).length +
+      (store.handovers || []).length +
+      (store.externalExpenses || []).length +
+      (store.auditLogs || []).length +
+      (store.reports || []).length +
+      (store.notifications || []).length +
+      (store.alerts || []).length;
+    writeDemoStore({
+      ...store,
+      accounts: (store.accounts || []).filter((a) => !isSoftDeletedDoc(a)),
+      collections: [],
+      handovers: [],
+      externalExpenses: [],
+      auditLogs: [],
+      reports: [],
+      notifications: [],
+      alerts: [],
+      trashItems: [],
+      zones: normalizeZonesList(store.zones),
+    });
+    notifyDemoListeners();
+  }
+
+  onProgress?.({
+    percent: 93,
+    message: 'جاري تنظيف الـ cache المحلي وطابور العمليات والإشعارات...',
+  });
+  try {
+    localStorage.removeItem(STORAGE_KEYS.pendingQueue);
+    clearCachedSnapshot();
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.clear();
+    }
+  } catch {
+    // ignore
+  }
+  triggerQueueEvent();
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('munjiz-financial-reset'));
+  }
+
+  onProgress?.({
+    percent: 100,
+    message: `تم حذف جميع العمليات السابقة والإشعارات بنجاح (${deletedTotal} سجل) والتطبيق جاهز لبداية إدخال جديدة.`,
+  });
+
+  return { deletedCount: deletedTotal };
+}
+
 
 
