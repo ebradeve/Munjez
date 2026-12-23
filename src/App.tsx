@@ -5,21 +5,25 @@ import type {
   AdminAlert,
   AppNotification,
   AuditLog,
+  BackupSnapshot,
   CollectionEntry,
   ExternalExpense,
   FieldReport,
   Handover,
   SyncState,
   TrashItem,
+  Zone,
 } from './types';
-import { canManageAccounts, isAdminRole } from './types';
+import { canManageAccounts, DEFAULT_ZONES, isAdminRole } from './types';
 import {
   flushPendingQueue,
   getDataMode,
   getPendingQueue,
   getSavedSession,
+  maybeRunDailyAutoSnapshot,
   saveSession,
   subscribeToAppData,
+  subscribeToBackups,
   testConnection,
 } from './services/dataService';
 import { LoginScreen } from './components/LoginScreen';
@@ -69,6 +73,8 @@ function MunjizApp() {
   );
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [alerts, setAlerts] = useState<AdminAlert[]>([]);
+  const [zones, setZones] = useState<Zone[]>(() => DEFAULT_ZONES);
+  const [backups, setBackups] = useState<BackupSnapshot[]>([]);
   const [trashItems, setTrashItems] = useState<TrashItem[]>([]);
   const [dataMode, setDataMode] = useState<'firebase' | 'demo'>(() =>
     getDataMode()
@@ -172,6 +178,11 @@ function MunjizApp() {
         setExternalExpenses(snap.externalExpenses);
         setNotifications(snap.notifications || []);
         setAlerts(snap.alerts || []);
+        setZones(
+          Array.isArray(snap.zones) && snap.zones.length > 0
+            ? snap.zones
+            : DEFAULT_ZONES
+        );
         setTrashItems(snap.trashItems || []);
         setDataMode(snap.mode);
         setLoading(snap.loading);
@@ -184,6 +195,20 @@ function MunjizApp() {
     });
     return () => unsub();
   }, []);
+
+  // Admin-only backups subscription & daily auto-snapshot (strictly 07711370408)
+  useEffect(() => {
+    if (!currentUser || !canManageAccounts(currentUser)) {
+      setBackups([]);
+      return;
+    }
+    const unsub = subscribeToBackups({
+      actor: currentUser,
+      onUpdate: (list) => setBackups(list),
+    });
+    maybeRunDailyAutoSnapshot(currentUser).catch(() => {});
+    return () => unsub();
+  }, [currentUser?.id, currentUser?.phone, currentUser?.role, currentUser?.active]);
 
   // Keep currentUser role/name synced if updated from Admin Accounts Manager, and kick if disabled
   useEffect(() => {
@@ -334,6 +359,8 @@ function MunjizApp() {
           externalExpenses={externalExpenses}
           notifications={notifications}
           alerts={alerts}
+          zones={zones}
+          backups={canManageAccounts(currentUser) ? backups : []}
           trashItems={canManageAccounts(currentUser) ? trashItems : []}
           syncState={syncState}
           pendingCount={pendingCount}
@@ -354,6 +381,7 @@ function MunjizApp() {
           handovers={handovers}
           reports={reports}
           alerts={alerts}
+          zones={zones}
           syncState={syncState}
           pendingCount={pendingCount}
           dataMode={dataMode}

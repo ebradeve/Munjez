@@ -35,6 +35,8 @@
         "exceptionReason": { "type": "string", "maxLength": 500 },
         "citizenPhone": { "type": "string", "maxLength": 30 },
         "citizenAddress": { "type": "string", "maxLength": 300 },
+        "zoneId": { "type": "string", "maxLength": 64 },
+        "zoneName": { "type": "string", "maxLength": 80 },
         "isEdited": { "type": "boolean" },
         "editCount": { "type": "number" },
         "lastEditedAt": { "type": "string", "maxLength": 64 },
@@ -207,6 +209,36 @@
         "readReceipts"
       ]
     },
+    "Zone": {
+      "title": "Zone",
+      "description": "Service collection zones/areas (pre-populated with المثنى الأولى and المثنى الثانية).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "active": { "type": "boolean" },
+        "sortOrder": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "name", "active"]
+    },
+    "BackupSnapshot": {
+      "title": "BackupSnapshot",
+      "description": "Independent rollback snapshots strictly accessible to admin 07711370408.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reason": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "createdBy": { "type": "string", "maxLength": 100 },
+        "projectId": { "type": "string", "maxLength": 100 },
+        "kind": { "type": "string", "enum": ["auto", "manual", "pre_delete", "pre_restore", "pre_reset"] },
+        "summary": { "type": "object" },
+        "payloadJson": { "type": "string" },
+        "truncated": { "type": "boolean" }
+      },
+      "required": ["id", "reason", "createdAt", "createdBy", "kind", "payloadJson"]
+    },
     "AppMeta": {
       "title": "AppMeta",
       "description": "App metadata sentinel document used to guard one-time seeding.",
@@ -250,6 +282,14 @@
     "/alerts/{alertId}": {
       "schema": { "$ref": "#/entities/AdminAlert" },
       "description": "Alerts sent from management to collectors with acknowledgement tracking."
+    },
+    "/zones/{zoneId}": {
+      "schema": { "$ref": "#/entities/Zone" },
+      "description": "Collection zones (المثنى الأولى / المثنى الثانية + custom zones)."
+    },
+    "/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupSnapshot" },
+      "description": "Rollback backup snapshots strictly restricted to admin 07711370408."
     },
     "/meta/{docId}": {
       "schema": { "$ref": "#/entities/AppMeta" },

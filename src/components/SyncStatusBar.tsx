@@ -34,7 +34,7 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({
     return (
       <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#059669] whitespace-nowrap">
         <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-        <span>تم الإرسال بنجاح</span>
+        <span>متزامن</span>
       </div>
     );
   }
@@ -44,8 +44,8 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({
       <div className="inline-flex items-center gap-2 text-xs font-bold text-[#DC2626] whitespace-nowrap">
         <WifiOff className="w-3.5 h-3.5 shrink-0" />
         <span>
-          غير متصل
-          {pendingCount > 0 ? ` · ${pendingCount} بانتظار الإرسال` : ''}
+          أوفلاين
+          {pendingCount > 0 ? ` · ${pendingCount} بانتظار المزامنة` : ''}
         </span>
       </div>
     );
@@ -59,7 +59,7 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({
         className="inline-flex items-center gap-1.5 text-xs font-bold text-[#B45309] hover:text-[#92400E] underline underline-offset-2 whitespace-nowrap"
       >
         <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-        <span>مزامنة {pendingCount} عمليات معلّقة</span>
+        <span>بانتظار المزامنة ({pendingCount})</span>
       </button>
     );
   }
@@ -67,9 +67,7 @@ export const SyncStatusBar: React.FC<SyncStatusBarProps> = ({
   return (
     <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#059669] whitespace-nowrap">
       <Wifi className="w-3.5 h-3.5 shrink-0" />
-      <span>
-        {dataMode === 'firebase' ? 'متصل بالإنترنت' : 'متصل (وضع المعاينة المحلي)'}
-      </span>
+      <span>{dataMode === 'firebase' ? 'متزامن' : 'متصل (محلي)'}</span>
     </div>
   );
 };

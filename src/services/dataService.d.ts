@@ -4,6 +4,9 @@ import type {
   AlertPriority,
   AppDataSnapshot,
   AuditLog,
+  BackupExportPayload,
+  BackupSnapshot,
+  BackupSummary,
   CollectionEntry,
   CollectionMode,
   ExternalExpense,
@@ -12,6 +15,7 @@ import type {
   PendingQueueItem,
   TrashItem,
   UserRole,
+  Zone,
 } from '../types';
 
 export const OperationType: Readonly<{
@@ -53,6 +57,8 @@ export function addCollectionEntry(input: {
   exceptionReason: string;
   citizenPhone: string;
   citizenAddress: string;
+  zoneId?: string;
+  zoneName?: string;
 }): Promise<{ status: 'synced' | 'queued'; entry: CollectionEntry }>;
 
 export function updateCollectionWithAudit(input: {
@@ -66,6 +72,8 @@ export function updateCollectionWithAudit(input: {
   exceptionReason: string;
   citizenPhone: string;
   citizenAddress: string;
+  zoneId?: string;
+  zoneName?: string;
   editReason: string;
 }): Promise<{ status: 'synced' | 'queued'; updatedEntry: CollectionEntry; auditLog: AuditLog }>;
 
@@ -194,3 +202,74 @@ export function acknowledgeAlert(input: {
 }): Promise<void>;
 
 export function deleteAdminAlert(alertId: string): Promise<void>;
+
+export function saveZone(input: {
+  id?: string;
+  name: string;
+  active?: boolean;
+  sortOrder?: number;
+  actor: Account;
+}): Promise<Zone>;
+
+export function toggleZoneActive(input: {
+  zone: Zone;
+  nextActive: boolean;
+  actor: Account;
+}): Promise<Zone>;
+
+export function deleteZone(input: {
+  zoneId: string;
+  actor: Account;
+}): Promise<void>;
+
+export interface ProgressUpdate {
+  percent: number;
+  message: string;
+}
+
+export function buildFullBackupPayload(input: {
+  actor: Account;
+  reason?: string;
+}): Promise<BackupExportPayload>;
+
+export function createAutoSnapshot(input: {
+  actor: Account;
+  reason?: string;
+  kind?: BackupSnapshot['kind'];
+}): Promise<BackupSnapshot>;
+
+export function maybeRunDailyAutoSnapshot(
+  actor: Account
+): Promise<BackupSnapshot | null>;
+
+export function subscribeToBackups(input: {
+  actor: Account;
+  onUpdate: (backups: BackupSnapshot[]) => void;
+  onError?: (msg: string) => void;
+}): () => void;
+
+export function deleteBackupSnapshot(input: {
+  backupId: string;
+  actor: Account;
+}): Promise<void>;
+
+export function parseAndValidateBackupPayload(
+  rawText: string | Record<string, unknown>
+): BackupExportPayload;
+
+export function restoreFromBackupPayload(input: {
+  payload: string | BackupExportPayload | Record<string, unknown>;
+  actor: Account;
+  onProgress?: (p: ProgressUpdate) => void;
+}): Promise<BackupSummary>;
+
+export function restoreLatestSnapshot(input: {
+  backups: BackupSnapshot[];
+  actor: Account;
+  onProgress?: (p: ProgressUpdate) => void;
+}): Promise<BackupSummary>;
+
+export function factoryResetApp(input: {
+  actor: Account;
+  onProgress?: (p: ProgressUpdate) => void;
+}): Promise<void>;

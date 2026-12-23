@@ -29,6 +29,8 @@ service cloud.firestore {
         && (!('isDeleted' in accountDoc().data) || accountDoc().data.isDeleted != true);
     }
 
+    // صلاحية المدير الرئيسي حصراً (07711370408)
+    // تتحكم بـ: إدارة الحسابات، سلة الحذف، الحذف النهائي، النسخ الاحتياطي، الاستعادة، المناطق، وإعادة ضبط المصنع (RESET)
     function isAccountAdminOnly() {
       return isActiveUser()
         && userRole() == 'admin'
@@ -95,16 +97,18 @@ service cloud.firestore {
       allow delete: if isAccountAdminOnly();
     }
 
-    // 2. الجبايات اليومية (collections) — السعر 7,000 د.ع للمنزل
+    // 2. الجبايات اليومية (collections) — السعر 7,000 د.ع للمنزل + المنطقة (المثنى الأولى / المثنى الثانية)
     match /collections/{collectionId} {
       allow read: if isFinanceViewer() || (isCollector() && isOwnerOf(resource.data));
 
-      allow create: if isFinanceViewer() || (
-        isCollector()
-        && request.resource.data.collectorId == request.auth.uid
-        && request.resource.data.housesCount is number && request.resource.data.housesCount >= 0
-        && request.resource.data.actualAmount is number && request.resource.data.actualAmount >= 0
-      );
+      allow create: if isAccountAdminOnly()
+        || isFinanceViewer()
+        || (
+          isCollector()
+          && request.resource.data.collectorId == request.auth.uid
+          && request.resource.data.housesCount is number && request.resource.data.housesCount >= 0
+          && request.resource.data.actualAmount is number && request.resource.data.actualAmount >= 0
+        );
 
       allow update: if isAccountAdminOnly()
         || (isFinanceViewer() && !isSoftDeleteChange())
@@ -122,11 +126,13 @@ service cloud.firestore {
     match /handovers/{handoverId} {
       allow read: if isFinanceViewer() || (isCollector() && isOwnerOf(resource.data));
 
-      allow create: if isFinanceViewer() || (
-        isCollector()
-        && request.resource.data.collectorId == request.auth.uid
-        && request.resource.data.amount is number && request.resource.data.amount > 0
-      );
+      allow create: if isAccountAdminOnly()
+        || isFinanceViewer()
+        || (
+          isCollector()
+          && request.resource.data.collectorId == request.auth.uid
+          && request.resource.data.amount is number && request.resource.data.amount > 0
+        );
 
       allow update: if isAccountAdminOnly()
         || (isFinanceViewer() && !isSoftDeleteChange());
@@ -136,13 +142,13 @@ service cloud.firestore {
 
     // 4. الحسابات والمصاريف الخارجية (external_expenses)
     match /external_expenses/{expenseId} {
-      allow read, create: if isFinanceViewer();
+      allow read, create: if isAccountAdminOnly() || isFinanceViewer();
       allow update: if isAccountAdminOnly()
         || (isFinanceViewer() && !isSoftDeleteChange());
       allow delete: if isAccountAdminOnly();
     }
 
-    // 5. سجل المراجعة (audit_logs) — غير قابل للتعديل أو الحذف
+    // 5. سجل المراجعة (audit_logs) — غير قابل للتعديل، وحذفه محصور فقط بعملية Reset من الأدمن 07711370408
     match /audit_logs/{logId} {
       allow read: if isFinanceViewer()
         || (isCollector() && resource.data.editorId == request.auth.uid);
@@ -153,27 +159,29 @@ service cloud.firestore {
           && request.resource.data.editorId == request.auth.uid
         );
 
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isAccountAdminOnly();
     }
 
     // 6. البلاغات الميدانية (reports)
     match /reports/{reportId} {
       allow read: if isFinanceViewer() || (isCollector() && isOwnerOf(resource.data));
-      allow create: if isCollector() && request.resource.data.collectorId == request.auth.uid;
-      allow update: if isFinanceViewer();
+      allow create: if isAccountAdminOnly()
+        || (isCollector() && request.resource.data.collectorId == request.auth.uid);
+      allow update: if isAccountAdminOnly() || isFinanceViewer();
       allow delete: if isAccountAdminOnly();
     }
 
     // 7. الإشعارات (notifications)
     match /notifications/{notificationId} {
       allow read, update: if isFinanceViewer();
-      allow create: if isSignedIn() && isActiveUser();
+      allow create: if isAccountAdminOnly() || (isSignedIn() && isActiveUser());
       allow delete: if isAccountAdminOnly();
     }
 
     // 8. التنبيهات المرسلة للجباة (alerts)
     match /alerts/{alertId} {
-      allow create, delete: if isFinanceViewer();
+      allow create, delete: if isAccountAdminOnly() || isFinanceViewer();
       allow read: if isFinanceViewer() || (
         isCollector()
         && (
@@ -181,20 +189,31 @@ service cloud.firestore {
           || resource.data.targetCollectorId == request.auth.uid
         )
       );
-      allow update: if isFinanceViewer() || (
+      allow update: if isAccountAdminOnly() || isFinanceViewer() || (
         isCollector()
         && request.resource.data.diff(resource.data).affectedKeys()
              .hasOnly(['readByIds', 'readReceipts'])
       );
     }
 
-    // 9. بيانات النظام الوصفية (meta)
-    match /meta/{docId} {
-      allow read: if isSignedIn();
-      allow create, update: if isAccountAdminOnly();
-      allow delete: if false;
+    // 9. المناطق السكنية (zones: المثنى الأولى / المثنى الثانية + إضافات الإدارة)
+    match /zones/{zoneId} {
+      allow read: if isActiveUser();
+      allow create, update, delete: if isAccountAdminOnly();
     }
 
+    // 10. اللقطات الاحتياطية المستقلة (backups) — حصراً للمدير 07711370408 فقط
+    match /backups/{backupId} {
+      allow read, create, update, delete: if isAccountAdminOnly();
+    }
+
+    // 11. بيانات النظام الوصفية (meta)
+    match /meta/{docId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAccountAdminOnly();
+    }
+
+    // منع أي مسار آخر غير معرّف
     match /{document=**} {
       allow read, write: if false;
     }

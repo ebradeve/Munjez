@@ -8,13 +8,14 @@ import {
   Loader2,
   History,
 } from 'lucide-react';
-import type { Account, CollectionEntry, CollectionMode } from '../../types';
-import { HOUSE_FEE_IQD } from '../../types';
+import type { Account, CollectionEntry, CollectionMode, Zone } from '../../types';
+import { DEFAULT_ZONES, HOUSE_FEE_IQD } from '../../types';
 import { formatIQD, normalizeDigits } from '../../utils/format';
 
 interface EditCollectionModalProps {
   entry: CollectionEntry;
   otherCollectors: Account[];
+  zones?: Zone[];
   onClose: () => void;
   onSave: (data: {
     housesCount: number;
@@ -25,6 +26,8 @@ interface EditCollectionModalProps {
     exceptionReason: string;
     citizenPhone: string;
     citizenAddress: string;
+    zoneId?: string;
+    zoneName?: string;
     editReason: string;
   }) => Promise<void>;
 }
@@ -32,13 +35,24 @@ interface EditCollectionModalProps {
 export const EditCollectionModal: React.FC<EditCollectionModalProps> = ({
   entry,
   otherCollectors,
+  zones = DEFAULT_ZONES,
   onClose,
   onSave,
 }) => {
+  const activeZones = zones.filter((z) => z.active !== false);
+  const availableZones = activeZones.length > 0 ? activeZones : DEFAULT_ZONES;
+  const initialZone =
+    availableZones.find(
+      (z) => z.id === entry.zoneId || z.name === entry.zoneName
+    ) || availableZones[0];
+
   const [housesInput, setHousesInput] = useState(String(entry.housesCount));
   const [actualInput, setActualInput] = useState(String(entry.actualAmount));
   const [mode, setMode] = useState<CollectionMode>(entry.collectionMode);
   const [partnerId, setPartnerId] = useState(entry.partnerId || '');
+  const [selectedZoneId, setSelectedZoneId] = useState(
+    entry.zoneId || initialZone?.id || ''
+  );
   const [hasException, setHasException] = useState(entry.hasException);
   const [exceptionReason, setExceptionReason] = useState(entry.exceptionReason || '');
   const [citizenPhone, setCitizenPhone] = useState(entry.citizenPhone || '');
@@ -76,6 +90,10 @@ export const EditCollectionModal: React.FC<EditCollectionModalProps> = ({
       }
     }
 
+    const chosenZone =
+      availableZones.find((z) => z.id === selectedZoneId) ||
+      zones.find((z) => z.id === selectedZoneId);
+
     setSaving(true);
     try {
       await onSave({
@@ -87,6 +105,8 @@ export const EditCollectionModal: React.FC<EditCollectionModalProps> = ({
         exceptionReason,
         citizenPhone,
         citizenAddress,
+        zoneId: chosenZone?.id || selectedZoneId || '',
+        zoneName: chosenZone?.name || entry.zoneName || '',
         editReason,
       });
     } catch {
@@ -186,6 +206,28 @@ export const EditCollectionModal: React.FC<EditCollectionModalProps> = ({
             <span className="text-base font-extrabold text-[#0F172A] tabular-nums">
               {formatIQD(expectedAmount)}
             </span>
+          </div>
+
+          {/* Zone Selector */}
+          <div>
+            <label
+              htmlFor="edit-zone"
+              className="block text-sm font-bold text-[#0F172A] mb-1.5"
+            >
+              المنطقة
+            </label>
+            <select
+              id="edit-zone"
+              value={selectedZoneId}
+              onChange={(e) => setSelectedZoneId(e.target.value)}
+              className="w-full min-h-[48px] rounded-xl border border-slate-300 bg-slate-50 px-3.5 text-sm font-bold text-[#0F172A] focus:border-[#0F172A] focus:bg-white focus:outline-none"
+            >
+              {availableZones.map((z) => (
+                <option key={z.id} value={z.id}>
+                  {z.name}
+                </option>
+              ))}
+            </select>
           </div>
 
           {shortage > 0 && (

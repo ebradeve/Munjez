@@ -19,6 +19,7 @@ import {
   Loader2,
   Home,
   Bell,
+  MapPin,
 } from 'lucide-react';
 import type {
   Account,
@@ -29,8 +30,9 @@ import type {
   FieldReport,
   Handover,
   SyncState,
+  Zone,
 } from '../../types';
-import { HOUSE_FEE_IQD } from '../../types';
+import { DEFAULT_ZONES, HOUSE_FEE_IQD } from '../../types';
 import {
   acknowledgeAlert,
   addCollectionEntry,
@@ -61,6 +63,7 @@ interface CollectorDashboardProps {
   handovers: Handover[];
   reports: FieldReport[];
   alerts: AdminAlert[];
+  zones?: Zone[];
   syncState: SyncState;
   pendingCount: number;
   dataMode: 'firebase' | 'demo';
@@ -78,6 +81,7 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
   handovers,
   reports,
   alerts,
+  zones = DEFAULT_ZONES,
   syncState,
   pendingCount,
   dataMode,
@@ -89,9 +93,17 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
   const [activeTab, setActiveTab] = useState<CollectorTab>('entry');
   const [drawerOpen, setDrawerOpen] = useState(false);
 
+  const activeZones = useMemo(() => {
+    const filtered = (zones || []).filter((z) => z.active !== false);
+    return filtered.length > 0 ? filtered : DEFAULT_ZONES;
+  }, [zones]);
+
   // Daily Collection Entry Form State
   const [housesInput, setHousesInput] = useState('');
   const [actualInput, setActualInput] = useState('');
+  const [selectedZoneId, setSelectedZoneId] = useState<string>(
+    () => (zones?.find((z) => z.active !== false) || DEFAULT_ZONES[0]).id
+  );
   const [collectionMode, setCollectionMode] = useState<CollectionMode | ''>('');
   const [partnerId, setPartnerId] = useState('');
   const [showException, setShowException] = useState(false);
@@ -199,6 +211,9 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
       }
     }
 
+    const chosenZone =
+      activeZones.find((z) => z.id === selectedZoneId) || activeZones[0];
+
     setSubmittingEntry(true);
     onSyncPulse('sending');
     try {
@@ -213,6 +228,8 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
         exceptionReason,
         citizenPhone,
         citizenAddress,
+        zoneId: chosenZone?.id || '',
+        zoneName: chosenZone?.name || '',
       });
 
       onSyncPulse('synced');
@@ -313,6 +330,8 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
       exceptionReason: string;
       citizenPhone: string;
       citizenAddress: string;
+      zoneId?: string;
+      zoneName?: string;
       editReason: string;
     }
   ) => {
@@ -659,6 +678,34 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
                     <p className="text-sm font-bold">{entryError}</p>
                   </div>
                 )}
+
+                {/* Zone Selector (المثنى الأولى / المثنى الثانية + custom zones) */}
+                <div>
+                  <label className="flex items-center gap-1.5 text-sm font-extrabold text-[#0F172A] mb-2">
+                    <MapPin className="w-4 h-4 text-[#10B981]" />
+                    <span>المنطقة</span>
+                  </label>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                    {activeZones.map((zone) => {
+                      const isSelected =
+                        (selectedZoneId || activeZones[0]?.id) === zone.id;
+                      return (
+                        <button
+                          key={zone.id}
+                          type="button"
+                          onClick={() => setSelectedZoneId(zone.id)}
+                          className={`min-h-[48px] rounded-2xl px-3 py-2 text-sm font-extrabold border transition-colors ${
+                            isSelected
+                              ? 'bg-[#0F172A] text-white border-[#0F172A] shadow-sm'
+                              : 'bg-slate-50 text-[#0F172A] border-slate-300 hover:bg-slate-100'
+                          }`}
+                        >
+                          {zone.name}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
                 {/* Houses Count */}
                 <div>
@@ -1015,10 +1062,14 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
                       {myCollections[0].collectionMode === 'pair'
                         ? `مع ${myCollections[0].partnerName}`
                         : 'لوحده'}
+                      {myCollections[0].zoneName
+                        ? ` · ${myCollections[0].zoneName}`
+                        : ''}
                     </p>
                     <p className="text-[11px] font-semibold text-slate-500 tabular-nums">
                       {formatDateArabic(myCollections[0].date)} ·{' '}
                       {formatDateTimeArabic(myCollections[0].createdAt)}
+                      {myCollections[0]._pending ? ' · بانتظار المزامنة' : ''}
                     </p>
                   </div>
                 )}
@@ -1246,6 +1297,14 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
                                   ? `مع زميلي (${entry.partnerName})`
                                   : 'لوحدي'}
                               </span>
+                              {entry.zoneName && (
+                                <>
+                                  <span className="text-slate-300">·</span>
+                                  <span className="text-xs font-bold text-[#059669]">
+                                    {entry.zoneName}
+                                  </span>
+                                </>
+                              )}
                               {entry.isEdited && (
                                 <>
                                   <span className="text-slate-300">·</span>
@@ -1258,7 +1317,7 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
                                 <>
                                   <span className="text-slate-300">·</span>
                                   <span className="text-xs font-extrabold text-[#B45309]">
-                                    بانتظار الإرسال
+                                    بانتظار المزامنة
                                   </span>
                                 </>
                               )}
@@ -1571,6 +1630,7 @@ export const CollectorDashboard: React.FC<CollectorDashboardProps> = ({
         <EditCollectionModal
           entry={editingEntry}
           otherCollectors={otherCollectors}
+          zones={zones}
           onClose={() => setEditingEntry(null)}
           onSave={(payload) => handleSaveEdit(editingEntry, payload)}
         />

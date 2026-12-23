@@ -22,12 +22,16 @@ import {
   UsersRound,
   BellRing,
   Image as ImageIcon,
+  DatabaseBackup,
+  MapPin,
+  Layers,
 } from 'lucide-react';
 import type {
   Account,
   AdminAlert,
   AppNotification,
   AuditLog,
+  BackupSnapshot,
   CollectionEntry,
   ExternalExpense,
   FieldReport,
@@ -36,8 +40,9 @@ import type {
   PeriodFilter,
   SyncState,
   TrashItem,
+  Zone,
 } from '../../types';
-import { canManageAccounts } from '../../types';
+import { canManageAccounts, DEFAULT_ZONES } from '../../types';
 import {
   confirmHandoverStatus,
   moveCollectionToTrashWithAudit,
@@ -79,6 +84,7 @@ import {
   type DeleteModalTarget,
 } from './DeleteConfirmModal';
 import { TrashBinManager } from './TrashBinManager';
+import { BackupResetManager } from './BackupResetManager';
 
 type AdminTab =
   | 'overview'
@@ -88,7 +94,8 @@ type AdminTab =
   | 'expenses'
   | 'alerts'
   | 'accounts'
-  | 'trash';
+  | 'trash'
+  | 'backups';
 
 interface AdminDashboardProps {
   user: Account;
@@ -100,6 +107,8 @@ interface AdminDashboardProps {
   externalExpenses: ExternalExpense[];
   notifications: AppNotification[];
   alerts: AdminAlert[];
+  zones?: Zone[];
+  backups?: BackupSnapshot[];
   trashItems?: TrashItem[];
   syncState: SyncState;
   pendingCount: number;
@@ -122,6 +131,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   externalExpenses,
   notifications,
   alerts,
+  zones = DEFAULT_ZONES,
+  backups = [],
   trashItems = [],
   syncState,
   pendingCount,
@@ -134,25 +145,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   onLogout,
 }) => {
   const allowAccountManagement = canManageAccounts(user);
+  const isStrictAdminTab = (tab: AdminTab) =>
+    tab === 'accounts' || tab === 'trash' || tab === 'backups';
   const safeInitialTab: AdminTab =
-    (initialTab === 'accounts' || initialTab === 'trash') && !allowAccountManagement
+    isStrictAdminTab(initialTab) && !allowAccountManagement
       ? 'overview'
       : initialTab;
   const [activeTab, setActiveTab] = useState<AdminTab>(safeInitialTab);
   const [period, setPeriod] = useState<PeriodFilter>('all');
   const [collectorFilter, setCollectorFilter] = useState<string>('all');
+  const [zoneFilter, setZoneFilter] = useState<string>('all');
+  const [groupByZone, setGroupByZone] = useState<boolean>(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
   useEffect(() => {
     setActiveTab(
-      (initialTab === 'accounts' || initialTab === 'trash') && !allowAccountManagement
+      isStrictAdminTab(initialTab) && !allowAccountManagement
         ? 'overview'
         : initialTab
     );
   }, [initialTab, allowAccountManagement]);
 
   useEffect(() => {
-    if (!allowAccountManagement && (activeTab === 'accounts' || activeTab === 'trash')) {
+    if (!allowAccountManagement && isStrictAdminTab(activeTab)) {
       setActiveTab('overview');
     }
   }, [allowAccountManagement, activeTab]);
@@ -203,23 +218,109 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     [accounts]
   );
 
-  // Period-filtered datasets
-  const filteredCollections = useMemo(
-    () =>
-      collections.filter((c) => {
-        if (!isDateInPeriod(c.date, period)) return false;
-        if (collectorFilter !== 'all' && c.collectorId !== collectorFilter) {
-          return false;
-        }
-        return true;
-      }),
-    [collections, period, collectorFilter]
+  const allZones = useMemo(
+    () => (zones && zones.length > 0 ? zones : DEFAULT_ZONES),
+    [zones]
   );
 
+  const getEntryZoneLabel = (entry: CollectionEntry): string => {
+    if (entry.zoneName) return entry.zoneName;
+    if (entry.zoneId) {
+      const found = allZones.find((z) => z.id === entry.zoneId);
+      if (found) return found.name;
+    }
+    return 'غير محدد';
+  };
+
+  const matchesZoneFilter = (entry: CollectionEntry): boolean => {
+    if (zoneFilter === 'all') return true;
+    const label = getEntryZoneLabel(entry);
+    if (zoneFilter === '__unassigned__') return label === 'غير محدد';
+    return entry.zoneId === zoneFilter || label === zoneFilter;
+  };
+
+  // Period-filtered datasets
   const periodCollectionsAllCollectors = useMemo(
     () => collections.filter((c) => isDateInPeriod(c.date, period)),
     [collections, period]
   );
+
+  const filteredCollections = useMemo(
+    () =>
+      periodCollectionsAllCollectors.filter((c) => {
+        if (collectorFilter !== 'all' && c.collectorId !== collectorFilter) {
+          return false;
+        }
+        if (!matchesZoneFilter(c)) return false;
+        return true;
+      }),
+    [periodCollectionsAllCollectors, collectorFilter, zoneFilter, allZones]
+  );
+
+  const zoneSummaries = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        key: string;
+        name: string;
+        entriesCount: number;
+        housesCount: number;
+        collected: number;
+        shortage: number;
+      }
+    >();
+    allZones.forEach((z) => {
+      map.set(z.id, {
+        key: z.id,
+        name: z.name,
+        entriesCount: 0,
+        housesCount: 0,
+        collected: 0,
+        shortage: 0,
+      });
+    });
+    periodCollectionsAllCollectors.forEach((c) => {
+      const matchedZone = allZones.find(
+        (z) => z.id === c.zoneId || (c.zoneName && z.name === c.zoneName)
+      );
+      const key = matchedZone ? matchedZone.id : c.zoneName || '__unassigned__';
+      const name = matchedZone ? matchedZone.name : c.zoneName || 'غير محدد';
+      const prev = map.get(key) || {
+        key,
+        name,
+        entriesCount: 0,
+        housesCount: 0,
+        collected: 0,
+        shortage: 0,
+      };
+      prev.entriesCount += 1;
+      prev.housesCount += c.housesCount || 0;
+      prev.collected += c.actualAmount || 0;
+      prev.shortage += c.shortageAmount > 0 ? c.shortageAmount : 0;
+      map.set(key, prev);
+    });
+    return Array.from(map.values());
+  }, [allZones, periodCollectionsAllCollectors]);
+
+  const groupedCollections = useMemo(() => {
+    const map = new Map<string, CollectionEntry[]>();
+    filteredCollections.forEach((c) => {
+      const label = getEntryZoneLabel(c);
+      const existing = map.get(label) || [];
+      existing.push(c);
+      map.set(label, existing);
+    });
+    return Array.from(map.entries()).map(([zoneLabel, rows]) => ({
+      zoneLabel,
+      rows,
+      totalHouses: rows.reduce((s, r) => s + (r.housesCount || 0), 0),
+      totalCollected: rows.reduce((s, r) => s + (r.actualAmount || 0), 0),
+      totalShortage: rows.reduce(
+        (s, r) => s + (r.shortageAmount > 0 ? r.shortageAmount : 0),
+        0
+      ),
+    }));
+  }, [filteredCollections, allZones]);
 
   const filteredHandovers = useMemo(
     () => handovers.filter((h) => isDateInPeriod(h.date, period)),
@@ -596,12 +697,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             icon: Trash2,
             badge: trashItems.length > 0 ? trashItems.length : undefined,
           },
+          {
+            id: 'backups' as AdminTab,
+            label: 'النسخ والمناطق والضبط',
+            icon: DatabaseBackup,
+          },
         ]
       : []),
   ];
 
   const selectTab = (tab: AdminTab) => {
-    if ((tab === 'accounts' || tab === 'trash') && !allowAccountManagement) {
+    if (isStrictAdminTab(tab) && !allowAccountManagement) {
       setActiveTab('overview');
       setDrawerOpen(false);
       return;
@@ -809,6 +915,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 {activeTab === 'trash' &&
                   allowAccountManagement &&
                   'سلة الحذف'}
+                {activeTab === 'backups' &&
+                  allowAccountManagement &&
+                  'النسخ الاحتياطي والمناطق والضبط'}
               </h1>
             </div>
 
@@ -1005,6 +1114,76 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     </p>
                   </div>
                 </div>
+
+                {/* Zone Summary Breakdown (المثنى الأولى / المثنى الثانية + custom) */}
+                <section className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200/70 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                    <div className="flex items-center gap-2">
+                      <MapPin className="w-5 h-5 text-[#10B981]" />
+                      <h2 className="text-base sm:text-lg font-extrabold text-[#0F172A]">
+                        توزيع الجباية حسب المناطق
+                      </h2>
+                    </div>
+                    {zoneFilter !== 'all' && (
+                      <button
+                        type="button"
+                        onClick={() => setZoneFilter('all')}
+                        className="text-xs font-extrabold text-[#059669] hover:underline"
+                      >
+                        عرض جميع المناطق
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {zoneSummaries.map((zs) => {
+                      const active = zoneFilter === zs.key;
+                      return (
+                        <button
+                          key={zs.key}
+                          type="button"
+                          onClick={() => {
+                            setZoneFilter(active ? 'all' : zs.key);
+                            selectTab('collections');
+                          }}
+                          className={`text-right rounded-2xl border p-4 transition-colors ${
+                            active
+                              ? 'bg-[#0F172A] text-white border-[#0F172A]'
+                              : 'bg-slate-50/70 hover:bg-slate-100 text-[#0F172A] border-slate-200'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-sm font-extrabold truncate">
+                              {zs.name}
+                            </span>
+                            <span
+                              className={`text-[11px] font-bold tabular-nums ${
+                                active ? 'text-[#34D399]' : 'text-slate-500'
+                              }`}
+                            >
+                              {zs.entriesCount} إدخال · {zs.housesCount} منزل
+                            </span>
+                          </div>
+                          <p
+                            className={`text-lg font-extrabold tabular-nums mt-1.5 ${
+                              active ? 'text-[#34D399]' : 'text-[#059669]'
+                            }`}
+                          >
+                            {formatIQD(zs.collected)}
+                          </p>
+                          {zs.shortage > 0 && (
+                            <p
+                              className={`text-[11px] font-bold tabular-nums mt-0.5 ${
+                                active ? 'text-amber-300' : 'text-[#DC2626]'
+                              }`}
+                            >
+                              نقص: {formatIQD(zs.shortage)}
+                            </p>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
 
                 {/* Collectors Breakdown Table */}
                 <section className="bg-white rounded-3xl shadow-sm border border-slate-200/70 overflow-hidden">
@@ -1213,6 +1392,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                           {filteredCollections[0].collectionMode === 'pair'
                             ? `مع ${filteredCollections[0].partnerName}`
                             : 'لوحده'}
+                          <span className="text-slate-300 mx-1.5">·</span>
+                          <span className="text-[#059669] font-bold">
+                            {getEntryZoneLabel(filteredCollections[0])}
+                          </span>
                           {filteredCollections[0].shortageAmount > 0 && (
                             <span className="text-[#DC2626] font-extrabold mr-2">
                               (نقص {formatIQD(filteredCollections[0].shortageAmount)})
@@ -1374,29 +1557,57 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             {/* ---------- TAB: COLLECTIONS & AUDIT ---------- */}
             {activeTab === 'collections' && (
               <section className="bg-white rounded-3xl shadow-sm border border-slate-200/70 overflow-hidden">
-                <div className="px-5 sm:px-6 py-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="px-5 sm:px-6 py-4 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                   <div>
                     <h2 className="text-base sm:text-lg font-extrabold text-[#0F172A]">
                       سجل الجباية والمراجعات ({filteredCollections.length})
                     </h2>
                     <p className="text-xs font-semibold text-slate-500 mt-0.5">
-                      تظهر نوع الجباية (لوحده / مع زميله) وحالة التعديل مع مقارنة
-                      القديم بالجديد
+                      تظهر المنطقة ونوع الجباية (لوحده / مع زميله) وحالة التعديل
+                      مع مقارنة القديم بالجديد
                     </p>
                   </div>
-                  <select
-                    value={collectorFilter}
-                    onChange={(e) => setCollectorFilter(e.target.value)}
-                    className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-sm font-bold text-[#0F172A] focus:border-[#0F172A] focus:outline-none"
-                    aria-label="تصفية حسب الشخص"
-                  >
-                    <option value="all">الكل ({collectors.length})</option>
-                    {collectors.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <select
+                      value={zoneFilter}
+                      onChange={(e) => setZoneFilter(e.target.value)}
+                      className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs sm:text-sm font-bold text-[#0F172A] focus:border-[#0F172A] focus:outline-none"
+                      aria-label="تصفية حسب المنطقة"
+                    >
+                      <option value="all">كل المناطق</option>
+                      {allZones.map((z) => (
+                        <option key={z.id} value={z.id}>
+                          {z.name}
+                        </option>
+                      ))}
+                      <option value="__unassigned__">غير محدد</option>
+                    </select>
+                    <select
+                      value={collectorFilter}
+                      onChange={(e) => setCollectorFilter(e.target.value)}
+                      className="min-h-[42px] rounded-xl border border-slate-300 bg-white px-3 text-xs sm:text-sm font-bold text-[#0F172A] focus:border-[#0F172A] focus:outline-none"
+                      aria-label="تصفية حسب الشخص"
+                    >
+                      <option value="all">الكل ({collectors.length})</option>
+                      {collectors.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => setGroupByZone((v) => !v)}
+                      className={`min-h-[42px] px-3.5 rounded-xl border text-xs font-extrabold flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                        groupByZone
+                          ? 'bg-[#0F172A] text-white border-[#0F172A]'
+                          : 'bg-white text-[#0F172A] border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Layers className="w-4 h-4" />
+                      <span>تجميع حسب المنطقة</span>
+                    </button>
+                  </div>
                 </div>
 
                 {filteredCollections.length === 0 ? (
@@ -1404,131 +1615,168 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     لا توجد إدخالات جباية مطابقة للفلتر المحدد.
                   </p>
                 ) : (
-                  <div className="table-scroll">
-                    <table className="w-full text-sm">
-                      <thead className="bg-slate-50 text-slate-600 text-xs">
-                        <tr>
-                          <th className="text-right font-bold px-5 py-3 whitespace-nowrap">
-                            التاريخ
-                          </th>
-                          <th className="text-right font-bold px-4 py-3 whitespace-nowrap">
-                            اسم الشخص
-                          </th>
-                          <th className="text-right font-bold px-4 py-3 whitespace-nowrap">
-                            نوع الجباية
-                          </th>
-                          <th className="text-right font-bold px-4 py-3 whitespace-nowrap">
-                            المنازل
-                          </th>
-                          <th className="text-right font-bold px-4 py-3 whitespace-nowrap">
-                            المتوقع
-                          </th>
-                          <th className="text-right font-bold px-4 py-3 whitespace-nowrap">
-                            المستلم
-                          </th>
-                          <th className="text-right font-bold px-4 py-3 whitespace-nowrap">
-                            النقص / الاستثناء
-                          </th>
-                          <th className="text-right font-bold px-5 py-3 whitespace-nowrap">
-                            الحالة والمراجعة
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100 tabular-nums">
-                        {filteredCollections.map((c) => {
-                          const isDup = duplicatePairIds.has(c.id);
-                          const logsForRow = auditLogs.filter(
-                            (l) => l.collectionId === c.id
-                          );
-                          return (
-                            <tr
-                              key={c.id}
-                              className={`hover:bg-slate-50/70 ${
-                                isDup ? 'bg-amber-50/40' : ''
-                              }`}
-                            >
-                              <td className="px-5 py-3.5 whitespace-nowrap text-xs font-semibold text-slate-600">
-                                {formatDateArabic(c.date)}
-                              </td>
-                              <td className="px-4 py-3.5 whitespace-nowrap font-extrabold text-[#0F172A]">
-                                {c.collectorName}
-                              </td>
-                              <td className="px-4 py-3.5 whitespace-nowrap text-xs font-bold text-[#0F172A]">
-                                {c.collectionMode === 'pair'
-                                  ? `مع زميله: ${c.partnerName}`
-                                  : 'لوحده'}
-                                {isDup && (
-                                  <span className="block text-[11px] font-extrabold text-[#B45309]">
-                                    تحقق من احتمال التكرار
-                                  </span>
-                                )}
-                              </td>
-                              <td className="px-4 py-3.5 whitespace-nowrap font-bold">
-                                {c.housesCount}
-                              </td>
-                              <td className="px-4 py-3.5 whitespace-nowrap text-slate-600 font-semibold">
-                                {formatIQD(c.expectedAmount)}
-                              </td>
-                              <td className="px-4 py-3.5 whitespace-nowrap font-extrabold text-[#10B981]">
-                                {formatIQD(c.actualAmount)}
-                              </td>
-                              <td className="px-4 py-3.5 text-xs max-w-[240px]">
-                                {c.shortageAmount > 0 ? (
-                                  <span className="font-extrabold text-[#DC2626] block">
-                                    نقص: {formatIQD(c.shortageAmount)}
-                                  </span>
-                                ) : (
-                                  <span className="text-slate-400 font-semibold">
-                                    مطابق
-                                  </span>
-                                )}
-                                {c.exceptionReason && (
-                                  <span className="text-slate-600 font-semibold block mt-0.5 leading-snug">
-                                    {c.exceptionReason}
-                                  </span>
-                                )}
-                                {(c.citizenPhone || c.citizenAddress) && (
-                                  <span className="text-slate-500 block mt-0.5">
-                                    {[c.citizenPhone, c.citizenAddress]
-                                      .filter(Boolean)
-                                      .join(' · ')}
-                                  </span>
-                                )}
-                              </td>
-                              <td className="px-5 py-3.5 whitespace-nowrap">
-                                <div className="flex items-center gap-2">
-                                  {c.isEdited ? (
-                                    <button
-                                      type="button"
-                                      onClick={() => setAuditModalEntry(c)}
-                                      className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-amber-50 border border-amber-300 text-[#92400E] hover:bg-amber-100 text-xs font-extrabold transition-colors"
-                                    >
-                                      <History className="w-3.5 h-3.5 text-[#F59E0B]" />
-                                      <span>تم التعديل ({c.editCount})</span>
-                                    </button>
-                                  ) : (
-                                    <span className="text-xs font-bold text-slate-500">
-                                      أصلية
-                                      {logsForRow.length > 0 && ' · مراجعة'}
-                                    </span>
-                                  )}
-                                  {allowAccountManagement && !c._pending && (
-                                    <button
-                                      type="button"
-                                      onClick={() => openDeleteCollectionModal(c)}
-                                      className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-[#DC2626] text-xs font-bold transition-colors whitespace-nowrap"
-                                    >
-                                      <Trash2 className="w-3.5 h-3.5" />
-                                      <span>حذف مبلغ</span>
-                                    </button>
-                                  )}
-                                </div>
-                              </td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+                  <div className="space-y-4">
+                    {(groupByZone
+                      ? groupedCollections
+                      : [
+                          {
+                            zoneLabel: '',
+                            rows: filteredCollections,
+                            totalHouses: 0,
+                            totalCollected: 0,
+                            totalShortage: 0,
+                          },
+                        ]
+                    ).map((grp, grpIdx) => (
+                      <div key={grp.zoneLabel || `all_${grpIdx}`}>
+                        {groupByZone && (
+                          <div className="px-5 py-2.5 bg-emerald-50/80 border-y border-emerald-100 flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs sm:text-sm font-extrabold text-[#065F46] flex items-center gap-1.5">
+                              <MapPin className="w-4 h-4" />
+                              {grp.zoneLabel} ({grp.rows.length})
+                            </span>
+                            <span className="text-xs font-bold text-[#065F46] tabular-nums">
+                              {grp.totalHouses} منزل · {formatIQD(grp.totalCollected)}
+                              {grp.totalShortage > 0
+                                ? ` · نقص ${formatIQD(grp.totalShortage)}`
+                                : ''}
+                            </span>
+                          </div>
+                        )}
+                        <div className="table-scroll">
+                          <table className="w-full text-sm">
+                            <thead className="bg-slate-50 text-slate-600 text-xs">
+                              <tr>
+                                <th className="text-right font-bold px-5 py-3 whitespace-nowrap">
+                                  التاريخ
+                                </th>
+                                <th className="text-right font-bold px-4 py-3 whitespace-nowrap">
+                                  اسم الشخص
+                                </th>
+                                <th className="text-right font-bold px-4 py-3 whitespace-nowrap">
+                                  المنطقة
+                                </th>
+                                <th className="text-right font-bold px-4 py-3 whitespace-nowrap">
+                                  نوع الجباية
+                                </th>
+                                <th className="text-right font-bold px-4 py-3 whitespace-nowrap">
+                                  المنازل
+                                </th>
+                                <th className="text-right font-bold px-4 py-3 whitespace-nowrap">
+                                  المتوقع
+                                </th>
+                                <th className="text-right font-bold px-4 py-3 whitespace-nowrap">
+                                  المستلم
+                                </th>
+                                <th className="text-right font-bold px-4 py-3 whitespace-nowrap">
+                                  النقص / الاستثناء
+                                </th>
+                                <th className="text-right font-bold px-5 py-3 whitespace-nowrap">
+                                  الحالة والمراجعة
+                                </th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 tabular-nums">
+                              {grp.rows.map((c) => {
+                                const isDup = duplicatePairIds.has(c.id);
+                                const logsForRow = auditLogs.filter(
+                                  (l) => l.collectionId === c.id
+                                );
+                                return (
+                                  <tr
+                                    key={c.id}
+                                    className={`hover:bg-slate-50/70 ${
+                                      isDup ? 'bg-amber-50/40' : ''
+                                    }`}
+                                  >
+                                    <td className="px-5 py-3.5 whitespace-nowrap text-xs font-semibold text-slate-600">
+                                      {formatDateArabic(c.date)}
+                                    </td>
+                                    <td className="px-4 py-3.5 whitespace-nowrap font-extrabold text-[#0F172A]">
+                                      {c.collectorName}
+                                    </td>
+                                    <td className="px-4 py-3.5 whitespace-nowrap text-xs font-extrabold text-[#059669]">
+                                      {getEntryZoneLabel(c)}
+                                    </td>
+                                    <td className="px-4 py-3.5 whitespace-nowrap text-xs font-bold text-[#0F172A]">
+                                      {c.collectionMode === 'pair'
+                                        ? `مع زميله: ${c.partnerName}`
+                                        : 'لوحده'}
+                                      {isDup && (
+                                        <span className="block text-[11px] font-extrabold text-[#B45309]">
+                                          تحقق من احتمال التكرار
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="px-4 py-3.5 whitespace-nowrap font-bold">
+                                      {c.housesCount}
+                                    </td>
+                                    <td className="px-4 py-3.5 whitespace-nowrap text-slate-600 font-semibold">
+                                      {formatIQD(c.expectedAmount)}
+                                    </td>
+                                    <td className="px-4 py-3.5 whitespace-nowrap font-extrabold text-[#10B981]">
+                                      {formatIQD(c.actualAmount)}
+                                    </td>
+                                    <td className="px-4 py-3.5 text-xs max-w-[240px]">
+                                      {c.shortageAmount > 0 ? (
+                                        <span className="font-extrabold text-[#DC2626] block">
+                                          نقص: {formatIQD(c.shortageAmount)}
+                                        </span>
+                                      ) : (
+                                        <span className="text-slate-400 font-semibold">
+                                          مطابق
+                                        </span>
+                                      )}
+                                      {c.exceptionReason && (
+                                        <span className="text-slate-600 font-semibold block mt-0.5 leading-snug">
+                                          {c.exceptionReason}
+                                        </span>
+                                      )}
+                                      {(c.citizenPhone || c.citizenAddress) && (
+                                        <span className="text-slate-500 block mt-0.5">
+                                          {[c.citizenPhone, c.citizenAddress]
+                                            .filter(Boolean)
+                                            .join(' · ')}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="px-5 py-3.5 whitespace-nowrap">
+                                      <div className="flex items-center gap-2">
+                                        {c.isEdited ? (
+                                          <button
+                                            type="button"
+                                            onClick={() => setAuditModalEntry(c)}
+                                            className="inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-lg bg-amber-50 border border-amber-300 text-[#92400E] hover:bg-amber-100 text-xs font-extrabold transition-colors"
+                                          >
+                                            <History className="w-3.5 h-3.5 text-[#F59E0B]" />
+                                            <span>تم التعديل ({c.editCount})</span>
+                                          </button>
+                                        ) : (
+                                          <span className="text-xs font-bold text-slate-500">
+                                            أصلية
+                                            {logsForRow.length > 0 && ' · مراجعة'}
+                                          </span>
+                                        )}
+                                        {allowAccountManagement && !c._pending && (
+                                          <button
+                                            type="button"
+                                            onClick={() => openDeleteCollectionModal(c)}
+                                            className="inline-flex items-center gap-1 min-h-[36px] px-2.5 rounded-lg border border-red-200 bg-red-50 hover:bg-red-100 text-[#DC2626] text-xs font-bold transition-colors whitespace-nowrap"
+                                          >
+                                            <Trash2 className="w-3.5 h-3.5" />
+                                            <span>حذف مبلغ</span>
+                                          </button>
+                                        )}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </section>
@@ -1843,6 +2091,17 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <TrashBinManager
                 currentUser={user}
                 trashItems={trashItems}
+                onSyncPulse={onSyncPulse}
+                onNotify={onNotify}
+              />
+            )}
+
+            {/* ---------- TAB: BACKUP, RESTORE, ZONES & FACTORY RESET (07711370408 ADMIN ONLY) ---------- */}
+            {activeTab === 'backups' && allowAccountManagement && (
+              <BackupResetManager
+                currentUser={user}
+                zones={allZones}
+                backups={backups}
                 onSyncPulse={onSyncPulse}
                 onNotify={onNotify}
               />

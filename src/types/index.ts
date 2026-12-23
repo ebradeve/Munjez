@@ -72,6 +72,8 @@ export interface CollectionEntry {
   exceptionReason: string;
   citizenPhone: string;
   citizenAddress: string;
+  zoneId?: string;
+  zoneName?: string;
   isEdited: boolean;
   editCount: number;
   lastEditedAt: string;
@@ -181,6 +183,82 @@ export interface TrashItem {
   originalData: Record<string, unknown>;
 }
 
+export interface Zone {
+  id: string;
+  name: string;
+  active: boolean;
+  sortOrder: number;
+  createdAt?: string;
+}
+
+export const DEFAULT_ZONES: Zone[] = [
+  {
+    id: 'zone_muthanna_1',
+    name: 'المثنى الأولى',
+    active: true,
+    sortOrder: 1,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+  {
+    id: 'zone_muthanna_2',
+    name: 'المثنى الثانية',
+    active: true,
+    sortOrder: 2,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  },
+];
+
+export interface BackupSummary {
+  accountsCount: number;
+  collectionsCount: number;
+  handoversCount: number;
+  reportsCount: number;
+  externalExpensesCount: number;
+  auditLogsCount: number;
+  notificationsCount: number;
+  alertsCount: number;
+  zonesCount: number;
+  trashCount: number;
+  totalCollected: number;
+  totalExpected: number;
+  totalShortage: number;
+  totalHandedOver: number;
+  totalExternalExpenses: number;
+}
+
+export interface BackupExportPayload {
+  version: number;
+  appName: string;
+  projectId: string;
+  exportedAt: string;
+  exportedBy: string;
+  reason?: string;
+  summary: BackupSummary;
+  data: {
+    accounts: Record<string, unknown>[];
+    collections: Record<string, unknown>[];
+    handovers: Record<string, unknown>[];
+    reports: Record<string, unknown>[];
+    external_expenses: Record<string, unknown>[];
+    audit_logs: Record<string, unknown>[];
+    notifications: Record<string, unknown>[];
+    alerts: Record<string, unknown>[];
+    zones: Record<string, unknown>[];
+  };
+}
+
+export interface BackupSnapshot {
+  id: string;
+  reason: string;
+  createdAt: string;
+  createdBy: string;
+  projectId: string;
+  kind: 'auto' | 'manual' | 'pre_reset' | 'pre_delete' | 'pre_restore';
+  summary: BackupSummary;
+  payloadJson: string;
+  truncated?: boolean;
+}
+
 export interface PendingQueueItem {
   id: string;
   type: 'addCollection' | 'updateCollection' | 'addHandover' | 'addReport';
@@ -197,6 +275,7 @@ export interface AppDataSnapshot {
   externalExpenses: ExternalExpense[];
   notifications: AppNotification[];
   alerts: AdminAlert[];
+  zones: Zone[];
   trashItems: TrashItem[];
   mode: 'firebase' | 'demo';
   loading: boolean;
