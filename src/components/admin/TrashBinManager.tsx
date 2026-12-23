@@ -22,6 +22,7 @@ import {
   permanentlyDeleteTrashItemWithAudit,
   restoreFromBackupPayload,
   restoreTrashItemWithAudit,
+  type ClearAllFinancialResult,
 } from '../../services/dataService';
 import {
   formatDateArabic,
@@ -91,7 +92,9 @@ export const TrashBinManager: React.FC<TrashBinManagerProps> = ({
     percent: number;
     message: string;
   } | null>(null);
-  const [clearDone, setClearDone] = useState<{ count: number } | null>(null);
+  const [clearDone, setClearDone] = useState<ClearAllFinancialResult | null>(
+    null
+  );
 
   const personItems = useMemo(
     () => trashItems.filter((item) => item.kind === 'person'),
@@ -221,11 +224,13 @@ export const TrashBinManager: React.FC<TrashBinManagerProps> = ({
         actor: currentUser,
         onProgress: setClearProgress,
       });
-      setClearDone({ count: result.deletedCount });
+      setClearDone(result);
       setClearConfirmText('');
       onSyncPulse('synced');
+      const totalNotifs =
+        result.breakdown.notifications + result.breakdown.alerts;
       onNotify(
-        `تم تصفير جميع العمليات السابقة والإشعارات بنجاح (${result.deletedCount} سجل).`,
+        `تم الحذف الجماعي بنجاح (${result.deletedCount} سجل في ${result.batchesCommitted || 1} دفعة، منها ${totalNotifs} إشعار/تنبيه).`,
         'success'
       );
     } catch (err) {
@@ -639,11 +644,13 @@ export const TrashBinManager: React.FC<TrashBinManagerProps> = ({
                   تنبيه مهم قبل التصفير:
                 </p>
                 <p>
-                  سيتم حذف <strong>نهائياً</strong>: جميع سجلات الجباية
-                  والمبالغ والتسليمات والحسابات الخارجية والبلاغات وسجل
-                  المراجعة، كل السجلات داخل سلة الحذف، وجميع الإشعارات
-                  والتنبيهات السابقة، مع تنظيف الـ cache المحلي وطابور العمليات
-                  المعلّقة.
+                  سيتم تنفيذ <strong>حذف جماعي لمرة واحدة (WriteBatch)</strong>{' '}
+                  مقسّم تلقائياً بحد أقصى <strong>450 عملية لكل دفعة</strong>{' '}
+                  لحذف: جميع سجلات الجباية والمبالغ والتسليمات والحسابات
+                  الخارجية والبلاغات وسجل المراجعة، كل عناصر سلة الحذف، وجميع{' '}
+                  <strong>الإشعارات والتنبيهات السابقة</strong>، مع مسح
+                  الإشعارات المحلية/المقروءة والشارات (Badges) وIndexedDB والـ
+                  cache.
                 </p>
                 <p className="text-[#065F46]">
                   ✓ ستبقى محفوظة دون تغيير: حسابات الدخول النشطة، المناطق
@@ -742,13 +749,52 @@ export const TrashBinManager: React.FC<TrashBinManagerProps> = ({
               )}
 
               {clearDone && (
-                <div className="flex items-center gap-2.5 rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 text-sm font-extrabold text-[#065F46]">
-                  <CheckCircle2 className="w-5 h-5 text-[#10B981] shrink-0" />
-                  <span>
-                    تم تصفير جميع العمليات السابقة والإشعارات بنجاح (
-                    {clearDone.count} سجل). التطبيق جاهز الآن لبداية إدخال
-                    صحيحة.
-                  </span>
+                <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 space-y-3">
+                  <div className="flex items-start gap-2.5 text-sm font-extrabold text-[#065F46]">
+                    <CheckCircle2 className="w-5 h-5 text-[#10B981] shrink-0 mt-0.5" />
+                    <span>
+                      تم الحذف الجماعي الشامل بنجاح (
+                      <span className="tabular-nums">
+                        {clearDone.deletedCount}
+                      </span>{' '}
+                      سجل في{' '}
+                      <span className="tabular-nums">
+                        {clearDone.batchesCommitted || 1}
+                      </span>{' '}
+                      دفعة WriteBatch). الإجماليات وكشف النقص وعداد الإشعارات
+                      الآن 0.
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-[11px] font-bold text-[#0F172A] tabular-nums">
+                    <div className="rounded-lg bg-white border border-emerald-200/70 px-2.5 py-1.5">
+                      الإشعارات: {clearDone.breakdown.notifications}
+                    </div>
+                    <div className="rounded-lg bg-white border border-emerald-200/70 px-2.5 py-1.5">
+                      التنبيهات: {clearDone.breakdown.alerts}
+                    </div>
+                    <div className="rounded-lg bg-white border border-emerald-200/70 px-2.5 py-1.5">
+                      الجبايات: {clearDone.breakdown.collections}
+                    </div>
+                    <div className="rounded-lg bg-white border border-emerald-200/70 px-2.5 py-1.5">
+                      التسليمات: {clearDone.breakdown.handovers}
+                    </div>
+                    <div className="rounded-lg bg-white border border-emerald-200/70 px-2.5 py-1.5">
+                      الخارجية: {clearDone.breakdown.externalExpenses}
+                    </div>
+                    <div className="rounded-lg bg-white border border-emerald-200/70 px-2.5 py-1.5">
+                      سجل المراجعة: {clearDone.breakdown.auditLogs}
+                    </div>
+                    <div className="rounded-lg bg-white border border-emerald-200/70 px-2.5 py-1.5">
+                      البلاغات: {clearDone.breakdown.reports}
+                    </div>
+                    <div className="rounded-lg bg-white border border-emerald-200/70 px-2.5 py-1.5">
+                      أشخاص السلة: {clearDone.breakdown.deletedAccounts}
+                    </div>
+                    <div className="rounded-lg bg-white border border-emerald-200/70 px-2.5 py-1.5">
+                      إشعارات/شارات محلية:{' '}
+                      {clearDone.breakdown.localNotificationsCleared}
+                    </div>
+                  </div>
                 </div>
               )}
 

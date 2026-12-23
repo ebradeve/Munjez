@@ -191,6 +191,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     }
   }, [notifications, onNotify]);
 
+  useEffect(() => {
+    const clearSeenNotifs = () => {
+      seenNotifIdsRef.current = new Set();
+    };
+    window.addEventListener('munjiz-financial-reset', clearSeenNotifs);
+    window.addEventListener('munjiz-snapshot-reset', clearSeenNotifs);
+    return () => {
+      window.removeEventListener('munjiz-financial-reset', clearSeenNotifs);
+      window.removeEventListener('munjiz-snapshot-reset', clearSeenNotifs);
+    };
+  }, []);
+
   // Audit comparison modal
   const [auditModalEntry, setAuditModalEntry] = useState<CollectionEntry | null>(
     null

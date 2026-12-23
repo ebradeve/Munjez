@@ -274,7 +274,23 @@ export function factoryResetApp(input: {
   onProgress?: (p: ProgressUpdate) => void;
 }): Promise<void>;
 
+export interface ClearAllFinancialResult {
+  deletedCount: number;
+  batchesCommitted: number;
+  breakdown: {
+    collections: number;
+    handovers: number;
+    externalExpenses: number;
+    auditLogs: number;
+    reports: number;
+    notifications: number;
+    alerts: number;
+    deletedAccounts: number;
+    localNotificationsCleared: number;
+  };
+}
+
 export function clearAllFinancialOperationsAndNotifications(input: {
   actor: Account;
   onProgress?: (p: ProgressUpdate) => void;
-}): Promise<{ deletedCount: number }>;
+}): Promise<ClearAllFinancialResult>;

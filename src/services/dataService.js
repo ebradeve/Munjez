@@ -486,6 +486,10 @@ function scheduleWriteCachedSnapshot(state) {
 }
 
 function clearCachedSnapshot() {
+  if (cacheWriteTimer && typeof window !== 'undefined') {
+    window.clearTimeout(cacheWriteTimer);
+    cacheWriteTimer = null;
+  }
   try {
     localStorage.removeItem(STORAGE_KEYS.cachedSnapshot);
   } catch {
@@ -3364,95 +3368,271 @@ const FINANCIAL_RESET_COLLECTIONS = [
   'alerts',
 ];
 
+const MAX_WRITE_BATCH_OPS = 450;
+
+async function clearLocalNotificationsAndBadges(cachedNotifCount = 0) {
+  let clearedCount = Math.max(0, Number(cachedNotifCount) || 0);
+
+  try {
+    localStorage.removeItem(STORAGE_KEYS.pendingQueue);
+  } catch {
+    // ignore
+  }
+
+  // Remove any stale local notification, read-receipt, alert, or badge keys
+  // while keeping essential auth/project/backup/mute-preference keys intact.
+  try {
+    const keepKeys = new Set([
+      STORAGE_KEYS.activeProject,
+      STORAGE_KEYS.sessionUser,
+      STORAGE_KEYS.demoBackups,
+      STORAGE_KEYS.autoSnapshotDate,
+      STORAGE_KEYS.legacyCleaned,
+      'munjiz_notif_muted_v1',
+    ]);
+    const keysToRemove = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || keepKeys.has(key)) continue;
+      if (
+        key === STORAGE_KEYS.cachedSnapshot ||
+        /notif|alert|badge|unread|seen|read_?receipt|toast/i.test(key)
+      ) {
+        keysToRemove.push(key);
+      }
+    }
+    keysToRemove.forEach((k) => {
+      try {
+        localStorage.removeItem(k);
+        if (/notif|alert|badge|unread|seen|read_?receipt/i.test(k)) {
+          clearedCount += 1;
+        }
+      } catch {
+        // ignore
+      }
+    });
+  } catch {
+    // ignore
+  }
+
+  clearCachedSnapshot();
+
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.clear();
+    }
+  } catch {
+    // ignore
+  }
+
+  // Clear OS / PWA app icon badge if supported
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.clearAppBadge === 'function') {
+      await navigator.clearAppBadge();
+    }
+  } catch {
+    // ignore
+  }
+
+  // Close any active Service Worker notifications if present
+  try {
+    if (
+      typeof navigator !== 'undefined' &&
+      'serviceWorker' in navigator &&
+      navigator.serviceWorker?.getRegistrations
+    ) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      for (const reg of regs) {
+        if (typeof reg.getNotifications === 'function') {
+          const openNotifs = await reg.getNotifications();
+          openNotifs.forEach((n) => {
+            try {
+              n.close();
+              clearedCount += 1;
+            } catch {
+              // ignore
+            }
+          });
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+
+  // Clear non-Firestore IndexedDB databases (e.g. legacy local caches / notification stores)
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      window.indexedDB &&
+      typeof window.indexedDB.databases === 'function'
+    ) {
+      const dbs = await window.indexedDB.databases();
+      await Promise.allSettled(
+        (dbs || [])
+          .filter((d) => d?.name && !d.name.includes('firestore'))
+          .map(
+            (d) =>
+              new Promise((resolve) => {
+                try {
+                  const req = window.indexedDB.deleteDatabase(d.name);
+                  req.onsuccess = () => resolve();
+                  req.onerror = () => resolve();
+                  req.onblocked = () => resolve();
+                } catch {
+                  resolve();
+                }
+              })
+          )
+      );
+    }
+  } catch {
+    // ignore
+  }
+
+  return clearedCount;
+}
+
 export async function clearAllFinancialOperationsAndNotifications({ actor, onProgress }) {
   assertStrictAdmin(actor);
 
   onProgress?.({
-    percent: 6,
-    message: 'جاري حفظ لقطة احتياطية تلقائية في السحابة قبل التصفير...',
+    percent: 5,
+    message: 'جاري حفظ لقطة احتياطية تلقائية في السحابة قبل التصفير الجماعي...',
   });
   try {
     await createAutoSnapshot({
       actor,
-      reason: 'لقطة تلقائية قبل حذف جميع العمليات السابقة وتصفير الحسابات المالية',
+      reason: 'لقطة تلقائية قبل الحذف الجماعي الشامل (Batch Wipe) لجميع العمليات والإشعارات',
       kind: 'pre_reset',
     });
   } catch {
     // non-fatal if offline or snapshot size limit hit
   }
 
+  const breakdown = {
+    collections: 0,
+    handovers: 0,
+    externalExpenses: 0,
+    auditLogs: 0,
+    reports: 0,
+    notifications: 0,
+    alerts: 0,
+    deletedAccounts: 0,
+    localNotificationsCleared: 0,
+  };
+
+  let cachedNotifCount = 0;
+  try {
+    const cached = readCachedSnapshot();
+    if (cached) {
+      cachedNotifCount =
+        (Array.isArray(cached.notifications) ? cached.notifications.length : 0) +
+        (Array.isArray(cached.alerts) ? cached.alerts.length : 0);
+    }
+  } catch {
+    // ignore
+  }
+
   let deletedTotal = 0;
+  let batchesCommitted = 0;
 
   if (isFirebaseActive()) {
-    const colLabels = {
-      collections: 'سجلات الجباية',
-      handovers: 'تسليمات المبالغ',
-      external_expenses: 'الحسابات الخارجية',
-      audit_logs: 'سجل المراجعة',
-      reports: 'البلاغات الميدانية',
-      notifications: 'الإشعارات',
-      alerts: 'التنبيهات',
+    onProgress?.({
+      percent: 14,
+      message: 'جاري جمع كل السجلات المالية وعناصر السلة والإشعارات في دفعة واحدة...',
+    });
+
+    // Collect EVERY target ref across all financial collections, notifications, alerts,
+    // and soft-deleted Trash Bin accounts into a single list for unified WriteBatch commits.
+    const deleteRefs = [];
+    const colKeyMap = {
+      collections: 'collections',
+      handovers: 'handovers',
+      external_expenses: 'externalExpenses',
+      audit_logs: 'auditLogs',
+      reports: 'reports',
+      notifications: 'notifications',
+      alerts: 'alerts',
     };
 
     for (let idx = 0; idx < FINANCIAL_RESET_COLLECTIONS.length; idx++) {
       const colName = FINANCIAL_RESET_COLLECTIONS[idx];
-      const basePct = 12 + Math.round((idx / FINANCIAL_RESET_COLLECTIONS.length) * 65);
-      onProgress?.({
-        percent: basePct,
-        message: `جاري حذف ${colLabels[colName] || colName}...`,
-      });
       try {
         const snap = await getDocs(collection(db, colName));
         if (!snap.empty) {
-          const refs = snap.docs.map((d) => d.ref);
-          const chunkSize = 350;
-          for (let i = 0; i < refs.length; i += chunkSize) {
-            const batch = writeBatch(db);
-            const slice = refs.slice(i, i + chunkSize);
-            slice.forEach((ref) => batch.delete(ref));
-            await batch.commit();
-            deletedTotal += slice.length;
-          }
+          const bKey = colKeyMap[colName];
+          breakdown[bKey] += snap.size;
+          snap.docs.forEach((d) => deleteRefs.push(d.ref));
         }
       } catch (err) {
         throw handleFirestoreError(err, OperationType.DELETE, colName);
       }
+      const gatherPct = 14 + Math.round(((idx + 1) / (FINANCIAL_RESET_COLLECTIONS.length + 1)) * 28);
+      onProgress?.({
+        percent: gatherPct,
+        message: `جاري تجهيز قائمة الحذف الجماعي (${deleteRefs.length} سجل)...`,
+      });
     }
 
-    // Remove only soft-deleted accounts from Trash Bin while keeping all active accounts intact
-    onProgress?.({
-      percent: 82,
-      message: 'جاري تفريغ الأشخاص المحذوفين في السلة مع الإبقاء على الحسابات النشطة...',
-    });
+    // Also include soft-deleted accounts sitting in Trash Bin while keeping all active login accounts intact
     try {
       const accSnap = await getDocs(collection(db, 'accounts'));
-      const trashAccRefs = accSnap.docs
-        .filter((d) => isSoftDeletedDoc(d.data()))
-        .map((d) => d.ref);
-      if (trashAccRefs.length > 0) {
-        const chunkSize = 350;
-        for (let i = 0; i < trashAccRefs.length; i += chunkSize) {
-          const batch = writeBatch(db);
-          const slice = trashAccRefs.slice(i, i + chunkSize);
-          slice.forEach((ref) => batch.delete(ref));
-          await batch.commit();
-          deletedTotal += slice.length;
-        }
-      }
+      const trashAccDocs = accSnap.docs.filter((d) => isSoftDeletedDoc(d.data()));
+      breakdown.deletedAccounts = trashAccDocs.length;
+      trashAccDocs.forEach((d) => deleteRefs.push(d.ref));
     } catch {
       // keep non-fatal so login accounts are never affected
     }
+
+    // Execute ONE unified Batch Wipe split strictly at max 450 operations per WriteBatch
+    if (deleteRefs.length > 0) {
+      const totalBatches = Math.ceil(deleteRefs.length / MAX_WRITE_BATCH_OPS);
+      for (let b = 0; b < totalBatches; b++) {
+        const start = b * MAX_WRITE_BATCH_OPS;
+        const slice = deleteRefs.slice(start, start + MAX_WRITE_BATCH_OPS);
+        const batchPct = 45 + Math.round((b / totalBatches) * 42);
+        onProgress?.({
+          percent: batchPct,
+          message: `جاري تنفيذ الدفعة الجماعية ${b + 1} من ${totalBatches} (${slice.length} سجل)...`,
+        });
+        const batch = writeBatch(db);
+        slice.forEach((ref) => batch.delete(ref));
+        try {
+          await batch.commit();
+          batchesCommitted += 1;
+          deletedTotal += slice.length;
+        } catch (err) {
+          throw handleFirestoreError(err, OperationType.DELETE, 'batch_wipe');
+        }
+      }
+    }
   } else {
-    onProgress?.({ percent: 55, message: 'جاري مسح جميع العمليات المالية محلياً...' });
+    onProgress?.({
+      percent: 55,
+      message: 'جاري تنفيذ الحذف الجماعي المحلي لكل العمليات والإشعارات...',
+    });
     const store = readDemoStore();
+    const trashAccountsCount = (store.accounts || []).filter((a) => isSoftDeletedDoc(a)).length;
+    breakdown.collections = (store.collections || []).length;
+    breakdown.handovers = (store.handovers || []).length;
+    breakdown.externalExpenses = (store.externalExpenses || []).length;
+    breakdown.auditLogs = (store.auditLogs || []).length;
+    breakdown.reports = (store.reports || []).length;
+    breakdown.notifications = (store.notifications || []).length;
+    breakdown.alerts = (store.alerts || []).length;
+    breakdown.deletedAccounts = trashAccountsCount;
     deletedTotal =
-      (store.collections || []).length +
-      (store.handovers || []).length +
-      (store.externalExpenses || []).length +
-      (store.auditLogs || []).length +
-      (store.reports || []).length +
-      (store.notifications || []).length +
-      (store.alerts || []).length;
+      breakdown.collections +
+      breakdown.handovers +
+      breakdown.externalExpenses +
+      breakdown.auditLogs +
+      breakdown.reports +
+      breakdown.notifications +
+      breakdown.alerts +
+      breakdown.deletedAccounts;
+    batchesCommitted = deletedTotal > 0 ? Math.ceil(deletedTotal / MAX_WRITE_BATCH_OPS) : 0;
+
     writeDemoStore({
       ...store,
       accounts: (store.accounts || []).filter((a) => !isSoftDeletedDoc(a)),
@@ -3470,29 +3650,27 @@ export async function clearAllFinancialOperationsAndNotifications({ actor, onPro
   }
 
   onProgress?.({
-    percent: 93,
-    message: 'جاري تنظيف الـ cache المحلي وطابور العمليات والإشعارات...',
+    percent: 91,
+    message: 'جاري مسح الإشعارات المحلية والشارات (Badges) وIndexedDB والـ cache...',
   });
-  try {
-    localStorage.removeItem(STORAGE_KEYS.pendingQueue);
-    clearCachedSnapshot();
-    if (typeof window !== 'undefined' && window.sessionStorage) {
-      window.sessionStorage.clear();
-    }
-  } catch {
-    // ignore
-  }
+  breakdown.localNotificationsCleared = await clearLocalNotificationsAndBadges(cachedNotifCount);
+
   triggerQueueEvent();
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('munjiz-financial-reset'));
   }
 
+  const totalNotifsMsg = breakdown.notifications + breakdown.alerts;
   onProgress?.({
     percent: 100,
-    message: `تم حذف جميع العمليات السابقة والإشعارات بنجاح (${deletedTotal} سجل) والتطبيق جاهز لبداية إدخال جديدة.`,
+    message: `تم الحذف الجماعي بنجاح (${deletedTotal} سجل في ${batchesCommitted || 1} دفعة، منها ${totalNotifsMsg} إشعار/تنبيه).`,
   });
 
-  return { deletedCount: deletedTotal };
+  return {
+    deletedCount: deletedTotal,
+    batchesCommitted,
+    breakdown,
+  };
 }
 
 
